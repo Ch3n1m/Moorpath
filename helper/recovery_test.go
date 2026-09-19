@@ -90,3 +90,35 @@ func TestTransferRecoveryRecordLifecycle(t *testing.T) {
 		t.Fatal("manifest leak", files, e)
 	}
 }
+
+func TestInterruptedTransferKeepsManifestForReconnection(t *testing.T) {
+	c := writableClient(t)
+	root := t.TempDir()
+	records := t.TempDir()
+	source := filepath.Join(root, "source")
+	destination := filepath.Join(root, "target")
+	f, e := os.Create(source)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.Truncate(4 * 1024 * 1024)
+	f.Close()
+	writeTest(t, destination, []byte("old"))
+	r := runOperation(context.Background(), c, request{ID: "interrupted", Method: "upload", Path: source, Destination: destination, Policy: "replace", Recovery: records}, func(event response) {
+		if event.Event == "progress" {
+			c.Close()
+		}
+	})
+	if r.Status != "uncertain" {
+		t.Fatal(r)
+	}
+	files, e := os.ReadDir(records)
+	if e != nil || len(files) != 1 {
+		t.Fatalf("missing recovery manifest: %v %v", files, e)
+	}
+	fresh := writableClient(t)
+	if e = cleanStage(fresh, filepath.Join(records, files[0].Name())); e != nil {
+		t.Fatal(e)
+	}
+	assertContent(t, destination, []byte("old"))
+}

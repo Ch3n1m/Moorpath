@@ -257,6 +257,11 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 				o.item(a, "failed", e)
 			}
 		}
+		if !exists {
+			if e = dst.chmod(target, info.Mode().Perm()); e != nil {
+				return e
+			}
+		}
 		o.item(target, "completed", nil)
 		return nil
 	}
@@ -351,6 +356,17 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 	}
 	if staged.Size() != done {
 		return errors.New("临时文件大小校验失败")
+	}
+	if syncer, ok := output.(interface{ Sync() error }); ok {
+		supported := dst.remote == nil
+		if dst.remote != nil {
+			_, supported = dst.remote.HasExtension("fsync@openssh.com")
+		}
+		if supported {
+			if e = syncer.Sync(); e != nil {
+				return e
+			}
+		}
 	}
 	if e = output.Close(); e != nil {
 		return e

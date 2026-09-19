@@ -10,11 +10,11 @@ import FileManagerCore
     var canQueueTransfer: Bool { connected && (!busy || activeJob != nil) && !demo && !recoveryUnavailable }
     @Published var sites: [Site] = []
     @Published var selectedSiteID: UUID?
-    @Published var entries: [RemoteEntry] = []
+    @Published var entries: [RemoteEntry] = [] { didSet { cachedVisibleEntries = nil } }
     @Published var selection = Set<String>()
     @Published var currentPath = ""
-    @Published var filter = ""
-    @Published var showHidden = false
+    @Published var filter = "" { didSet { cachedVisibleEntries = nil } }
+    @Published var showHidden = false { didSet { cachedVisibleEntries = nil } }
     @Published var busy = false
     @Published var connected = false
     @Published var error: String?
@@ -24,7 +24,8 @@ import FileManagerCore
     @Published var showPathSheet = false
     @Published var showTransfers = true
     @Published var storeUnavailable = false
-    @Published var sortOrder = [KeyPathComparator(\RemoteEntry.name)]
+    @Published var sortOrder = [KeyPathComparator(\RemoteEntry.name)] { didSet { cachedVisibleEntries = nil } }
+    private var cachedVisibleEntries: [RemoteEntry]?
     let demo: Bool
     private let store: SiteStore
     private let jobStore = JobStore.standard
@@ -39,9 +40,11 @@ import FileManagerCore
     var selectedSite: Site? { sites.first { $0.id == selectedSiteID } }
     var selectedEntry: RemoteEntry? { entries.first { selection.contains($0.id) } }
     var visibleEntries: [RemoteEntry] {
+        if let cachedVisibleEntries { return cachedVisibleEntries }
         let sorted = entries.filter { (showHidden || !$0.name.hasPrefix(".")) && (filter.isEmpty || $0.name.localizedStandardContains(filter)) }
             .sorted(using: sortOrder)
-        return sorted.filter(\.isDirectory) + sorted.filter { !$0.isDirectory }
+        let result = sorted.filter(\.isDirectory) + sorted.filter { !$0.isDirectory }
+        cachedVisibleEntries = result; return result
     }
 
     init(store: SiteStore = .standard, demo: Bool = false) {

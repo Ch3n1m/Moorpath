@@ -67,9 +67,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps:true)
         // Render our own demo window for repeatable visual QA; never captures other apps.
-        if let argument = CommandLine.arguments.first(where:{$0.hasPrefix("--snapshot=")}) {
+        if CommandLine.arguments.contains("--demo"), let argument = CommandLine.arguments.first(where:{$0.hasPrefix("--snapshot=")}) {
             let path=String(argument.dropFirst("--snapshot=".count))
             DispatchQueue.main.asyncAfter(deadline:.now()+2) {
+                if CommandLine.arguments.contains("--compact"), let window=NSApp.windows.first(where:{$0.isVisible}) {
+                    window.setContentSize(NSSize(width:980,height:660))
+                    window.contentView?.layoutSubtreeIfNeeded()
+                }
                 guard let view=NSApp.windows.first(where:{$0.isVisible})?.contentView,
                       let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) else {NSApp.terminate(nil); return}
                 view.cacheDisplay(in:view.bounds,to:bitmap)
