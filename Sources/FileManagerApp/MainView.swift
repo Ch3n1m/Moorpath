@@ -1,0 +1,305 @@
+import SwiftUI
+import AppKit
+import FileManagerCore
+
+struct MainView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var confirmRemove = false
+    var body: some View {
+        HStack(spacing:0) {
+            sidebar.frame(width:218)
+            Rectangle().fill(Palette.line).frame(width:1)
+            VStack(spacing:0) {
+                header
+                navigation
+                if model.demo { banner("布局演示 · 示例文件，不会连接服务器",icon:"eye",warning:false) }
+                if let error=model.error { banner(error,icon:"exclamationmark.triangle",warning:true) }
+                if let notice=model.notice { banner(notice,icon:"info.circle",warning:false) }
+                fileArea
+                if model.showTransfers { transfers }
+                footer
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+        .background(Palette.canvas).tint(Palette.accent).frame(minWidth:980,minHeight:660)
+        .sheet(isPresented:$model.showConnectionSheet) {
+            ConnectionSheet(site:model.editingSite ?? Site()).environmentObject(model)
+        }
+        .sheet(isPresented:$model.showPathSheet) { PathSheet(path:model.currentPath).environmentObject(model) }
+        .alert("移除服务器配置？",isPresented:$confirmRemove) {
+            Button("取消",role:.cancel) {}
+            Button("移除",role:.destructive,action:model.removeSelectedSite)
+        } message: {Text("只移除本机保存的站点，不会修改服务器上的文件。")}
+    }
+
+    private var sidebar: some View {
+        VStack(alignment:.leading,spacing:0) {
+            HStack { Text("FileManager").font(.system(size:15,weight:.semibold)); Spacer() }
+                .padding(.leading,76).padding(.top,15).padding(.bottom,32)
+            Text("服务器").font(.system(size:11,weight:.semibold)).foregroundStyle(Palette.secondary)
+                .padding(.horizontal,20).padding(.bottom,10)
+            ScrollView {
+                VStack(spacing:5) {
+                    ForEach(model.sites) { site in
+                        Button {model.chooseSite(site.id)} label: {
+                            HStack(spacing:10) {
+                                Image(systemName:"externaldrive.connected.to.line.below").font(.system(size:16))
+                                Text(site.displayName).lineLimit(1)
+                                Spacer(minLength:0)
+                                if site.id == model.selectedSiteID && model.connected {
+                                    Circle().fill(Palette.accent).frame(width:6,height:6)
+                                }
+                            }.padding(.horizontal,12).frame(height:36)
+                                .contentShape(Rectangle())
+                                .background(site.id == model.selectedSiteID ? Palette.selection : .clear,in:RoundedRectangle(cornerRadius:6))
+                        }.buttonStyle(.plain)
+                        .contextMenu {
+                            Button("编辑") {model.chooseSite(site.id);model.editSite()}
+                            Button("移除…",role:.destructive) {model.chooseSite(site.id);confirmRemove=true}
+                        }
+                    }
+                    if model.sites.isEmpty {
+                        Text("添加一台服务器，\n开始浏览远程文件。")
+                            .font(.callout).foregroundStyle(Palette.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                            .padding(.horizontal,12).padding(.vertical,8)
+                    }
+                }.padding(.horizontal,10)
+            }
+            Spacer(minLength:24)
+            VStack(alignment:.leading,spacing:8) {
+                Label("文件管理预览版",systemImage:"leaf").font(.caption.weight(.medium))
+                Text("通过 SSH 安全访问\n文件操作与传输已开放")
+                    .font(.caption).lineSpacing(4).foregroundStyle(Palette.secondary)
+            }.padding(20)
+            Divider().padding(.horizontal,14)
+            Button(action:model.newSite) {Label("添加服务器",systemImage:"plus").frame(maxWidth:.infinity,alignment:.leading)}
+                .buttonStyle(.plain).padding(20).disabled(model.storeUnavailable)
+        }.background(Palette.sidebar)
+    }
+
+    private var header: some View {
+        HStack(alignment:.center,spacing:12) {
+            VStack(alignment:.leading,spacing:5) {
+                HStack(spacing:10) {
+                    Text(model.selectedSite?.displayName ?? "远程文件").font(.system(size:24,weight:.semibold))
+                    if model.connected {
+                        Label(model.demo ? "演示" : "已连接",systemImage:"circle.fill")
+                            .font(.caption).foregroundStyle(Palette.accent)
+                    } else if model.busy {
+                        ProgressView().controlSize(.small)
+                        Text("正在连接…").font(.caption).foregroundStyle(Palette.secondary)
+                    }
+                }
+                Text(model.selectedSite?.destination ?? "安全连接你的服务器")
+                    .font(.system(size:13)).foregroundStyle(Palette.secondary).textSelection(.enabled)
+            }
+            Spacer()
+            if model.selectedSite != nil {
+                Button { model.connected || model.busy ? model.disconnect() : model.connect() } label: {
+                    Label(model.connected ? "断开" : model.busy ? "取消" : "连接",
+                          systemImage:model.connected || model.busy ? "eject" : "bolt.horizontal")
+                }.buttonStyle(.bordered)
+                Menu {
+                    Button("编辑服务器…",action:model.editSite)
+                    Button("移除服务器…",role:.destructive) {confirmRemove=true}
+                } label: {Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).frame(width:22)
+            }
+        }.padding(.horizontal,24).padding(.top,20).padding(.bottom,18).background(Palette.toolbar)
+    }
+
+    private var navigation: some View {
+        HStack(spacing:8) {
+            iconButton("chevron.left",help:"后退",disabled:!model.canGoBack,action:model.goBack)
+            iconButton("chevron.right",help:"前进",disabled:!model.canGoForward,action:model.goForward)
+            iconButton("arrow.up",help:"上级目录 ⌘↑",disabled:!model.connected || model.busy || model.currentPath=="/",action:model.goUp)
+            Button {model.showPathSheet=true} label: {
+                HStack(spacing:7) {
+                    Image(systemName:"folder").foregroundStyle(Palette.secondary)
+                    Text(model.currentPath.isEmpty ? "尚未连接" : model.currentPath)
+                        .font(.system(size:12,design:.monospaced)).lineLimit(1).truncationMode(.head)
+                    Spacer(minLength:0)
+                }.padding(.horizontal,8).frame(height:30)
+            }.buttonStyle(.plain).disabled(!model.connected || model.busy).help("前往目录 ⌘⇧G")
+            iconButton("arrow.clockwise",help:"刷新 ⌘R",disabled:!model.connected || model.busy,action:model.refresh)
+            Divider().frame(height:18).padding(.horizontal,4)
+            Button(action:model.uploadPanel) {Label("上传",systemImage:"arrow.up.doc")}.disabled(!model.canQueueTransfer)
+            Button(action:model.downloadSelection) {Label("下载",systemImage:"arrow.down.doc")}.disabled(!model.canQueueTransfer || model.selection.isEmpty)
+            Menu {
+                Button("新建文件夹…") {model.createItem(directory:true)}
+                Button("新建空文件…") {model.createItem(directory:false)}
+            } label: {Image(systemName:"plus")}.disabled(!model.canOperate)
+            Menu {Toggle("显示隐藏文件",isOn:$model.showHidden)} label: {Image(systemName:"line.3.horizontal.decrease")}
+                .menuStyle(.borderlessButton).frame(width:22).help("列表选项")
+        }.buttonStyle(.bordered).controlSize(.regular).padding(.horizontal,20).padding(.vertical,10)
+            .overlay(alignment:.bottom) {Rectangle().fill(Palette.line).frame(height:1)}
+    }
+
+    private var fileArea: some View {
+        VStack(spacing:0) {
+            if model.connected {
+                HStack {
+                    Image(systemName:"magnifyingglass").foregroundStyle(Palette.secondary)
+                    TextField("筛选当前目录",text:$model.filter).textFieldStyle(.plain)
+                    if !model.filter.isEmpty {Button {model.filter=""} label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)}
+                    Spacer()
+                    if model.busy {ProgressView().controlSize(.small)}
+                }.font(.system(size:12)).padding(.horizontal,24).padding(.vertical,10)
+                Table(model.visibleEntries,selection:$model.selection,sortOrder:$model.sortOrder) {
+                    TableColumn("名称",value:\.name) {entry in
+                        HStack(spacing:10) {
+                            Image(systemName:entry.icon).font(.system(size:17)).frame(width:22)
+                                .foregroundStyle(entry.isDirectory ? Palette.folder : Palette.secondary)
+                            Text(entry.name).lineLimit(1).truncationMode(.middle)
+                        }.padding(.vertical,7)
+                    }.width(min:200,ideal:340)
+                    TableColumn("大小",value:\.size) {entry in
+                        Text(entry.isDirectory ? "—" : ByteCountFormatter.string(fromByteCount:entry.size,countStyle:.file))
+                            .foregroundStyle(Palette.secondary).monospacedDigit()
+                    }.width(min:65,ideal:78,max:100)
+                    TableColumn("修改时间",value:\.modified) {entry in
+                        Text(Date(timeIntervalSince1970:TimeInterval(entry.modified)),format:.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+                            .foregroundStyle(Palette.secondary).font(.system(size:12)).monospacedDigit()
+                    }.width(min:110,ideal:125,max:145)
+                    TableColumn("权限") {entry in
+                        Text(entry.mode).font(.system(size:11,design:.monospaced)).foregroundStyle(Palette.secondary)
+                    }.width(min:94,ideal:102,max:116)
+                }
+                .dropDestination(for:URL.self) { urls,_ in
+                    guard model.canQueueTransfer else {return false}; model.upload(urls);return true
+                }
+                .tableStyle(.inset(alternatesRowBackgrounds:false))
+                .scrollContentBackground(.hidden)
+                .contextMenu(forSelectionType:String.self) { ids in
+                    if let entry=model.entries.first(where:{ids.contains($0.id)}) {
+                        if entry.isDirectory {Button("打开目录") {model.open(entry)}}
+                        Button("下载…") {model.selection=ids;model.downloadSelection()}.disabled(!model.canOperate)
+                        Button("重命名…") {model.selection=ids;model.renameSelection()}.disabled(!model.canOperate || ids.count != 1)
+                        Button("复制到…") {model.selection=ids;model.relocateSelection(copy:true)}.disabled(!model.canOperate)
+                        Button("移动到…") {model.selection=ids;model.relocateSelection(copy:false)}.disabled(!model.canOperate)
+                        Button("属性与权限…") {model.selection=ids;model.attributes()}.disabled(!model.canOperate || ids.count != 1)
+                        Divider()
+                        Button("永久删除…",role:.destructive) {model.selection=ids;model.deleteSelection()}.disabled(!model.canOperate)
+                        Button("复制路径") {NSPasteboard.general.clearContents();NSPasteboard.general.setString(entry.path,forType:.string)}
+                    }
+                } primaryAction: { ids in
+                    if let entry=model.entries.first(where:{ids.contains($0.id)}) {model.open(entry)}
+                }
+                .overlay {
+                    if model.visibleEntries.isEmpty && !model.busy {
+                        VStack(spacing:10) {
+                            Image(systemName:"folder").font(.system(size:32)).foregroundStyle(Palette.folder)
+                            Text(model.filter.isEmpty ? "这个目录是空的" : "没有匹配的文件").foregroundStyle(.secondary)
+                        }.allowsHitTesting(false)
+                    }
+                }
+            } else {
+                VStack(spacing:18) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius:20).fill(Palette.selection).frame(width:76,height:76)
+                        Image(systemName:"folder.badge.gearshape").font(.system(size:32,weight:.light)).foregroundStyle(Palette.accent)
+                    }
+                    Text(model.busy ? "正在建立安全连接" : model.selectedSite == nil ? "你的服务器，像本地文件一样清楚" : "准备连接 \(model.selectedSite!.displayName)")
+                        .font(.system(size:20,weight:.medium))
+                    Text(model.busy ? "如有需要，请在 SSH 身份验证窗口中完成确认。" : "使用现有 SSH 配置、私钥或密码访问远程目录。")
+                        .font(.system(size:13)).foregroundStyle(Palette.secondary)
+                    if !model.busy {
+                        Button(model.selectedSite == nil ? "添加服务器" : "连接服务器") {
+                            model.selectedSite == nil ? model.newSite() : model.connect()
+                        }.buttonStyle(.borderedProminent).controlSize(.large).disabled(model.storeUnavailable)
+                    } else {ProgressView().controlSize(.small)}
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+
+    private var transfers: some View {
+        VStack(alignment:.leading,spacing:14) {
+            HStack {
+                Text("传输任务").font(.system(size:13,weight:.semibold))
+                if model.demo {Text("示例").font(.caption).foregroundStyle(Palette.secondary)}
+                Spacer()
+                Button {model.showTransfers=false} label:{Image(systemName:"chevron.down")}.buttonStyle(.plain).help("收起传输区域")
+            }
+            Group {
+                HStack {
+                    Picker("同名项目",selection:$model.conflictPolicy) {
+                        Text("保留两者").tag("keepBoth")
+                        Text("跳过").tag("skip")
+                        Text("替换文件、合并目录").tag("replace")
+                    }.frame(width:300).disabled(model.busy)
+                    Spacer()
+                    Button("清除已结束",action:model.clearFinishedJobs)
+                }
+                if model.jobs.isEmpty {
+                    Text("拖入本地文件或点击上传；在文件列表中选择项目下载。")
+                        .font(.caption).foregroundStyle(Palette.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing:10) {
+                            ForEach(model.jobs) { job in
+                                HStack(spacing:12) {
+                                    Image(systemName:job.state == "completed" ? "checkmark.circle" : "arrow.up.arrow.down.circle").foregroundStyle(Palette.accent)
+                                    VStack(alignment:.leading,spacing:3) {
+                                        Text(job.title).font(.system(size:12)).lineLimit(1)
+                                        Text(job.stateLabel + " · " + job.detail).font(.system(size:10)).foregroundStyle(Palette.secondary).lineLimit(1)
+                                    }.frame(maxWidth:.infinity,alignment:.leading)
+                                    if job.state == "running" || job.state == "cancelling" {
+                                        if job.total > 0 {
+                                            VStack(spacing:3) {
+                                                ProgressView(value:min(Double(job.done)/Double(job.total),1))
+                                                Text(ByteCountFormatter.string(fromByteCount:job.done,countStyle:.file) + " / " + ByteCountFormatter.string(fromByteCount:job.total,countStyle:.file))
+                                                    .font(.system(size:9)).foregroundStyle(Palette.secondary)
+                                            }.frame(width:110)
+                                        }
+                                        else {ProgressView().controlSize(.small)}
+                                        Button("取消") {model.cancelJob(job.id)}.disabled(job.state == "cancelling")
+                                    } else if job.state == "queued" {Button("取消") {model.cancelJob(job.id)}}
+                                    else if job.canRetry {Button("重试") {model.retryJob(job.id)}.disabled(!model.canOperate || job.siteID != model.selectedSiteID)}
+                                    Button("详情") {model.showJobDetails(job.id)}
+                                }
+                            }
+                        }
+                    }.frame(height:112)
+                }
+            }
+        }.padding(.horizontal,24).padding(.vertical,18).background(Palette.toolbar)
+            .overlay(alignment:.top) {Rectangle().fill(Palette.line).frame(height:1)}
+    }
+    private var footer: some View {
+        HStack(spacing:12) {
+            Text(model.connected ? "\(model.visibleEntries.count) 个项目" : "未连接")
+            if !model.selection.isEmpty { Text("已选择 \(model.selection.count) 个") }
+            Spacer()
+            Text(model.demo ? "演示模式" : "SFTP · " + model.policyLabel)
+            if !model.showTransfers {
+                Button {model.showTransfers=true} label:{Label("传输任务",systemImage:"chevron.up")}.buttonStyle(.plain)
+            }
+        }.font(.system(size:11)).foregroundStyle(Palette.secondary).padding(.horizontal,24).frame(height:34)
+            .background(Palette.canvas).overlay(alignment:.top) {Rectangle().fill(Palette.line).frame(height:1)}
+    }
+    private func iconButton(_ icon:String,help:String,disabled:Bool,action:@escaping ()->Void)->some View {
+        Button(action:action) {Image(systemName:icon).frame(width:16,height:18)}.disabled(disabled).help(help)
+    }
+    private func banner(_ text:String,icon:String,warning:Bool)->some View {
+        HStack(alignment:.top,spacing:8) {
+            Image(systemName:icon).foregroundStyle(warning ? Color.orange : Palette.accent)
+            Text(text).font(.system(size:12)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+            Button {if warning {model.error=nil} else {model.notice=nil}} label:{Image(systemName:"xmark")}
+                .buttonStyle(.plain).disabled(model.demo && model.notice == nil && !warning)
+        }.padding(.horizontal,24).padding(.vertical,10).background(Palette.selection.opacity(0.65))
+    }
+}
+
+private struct PathSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State var path:String
+    var body: some View {
+        VStack(alignment:.leading,spacing:18) {
+            Text("前往目录").font(.title3.weight(.semibold))
+            TextField("远程路径",text:$path).textFieldStyle(.roundedBorder).frame(width:440)
+                .onSubmit {model.navigate(path);dismiss()}
+            HStack {Button("取消") {dismiss()}.keyboardShortcut(.cancelAction);Spacer()
+                Button("前往") {model.navigate(path);dismiss()}.keyboardShortcut(.defaultAction).disabled(path.isEmpty)}
+        }.padding(24).background(Palette.canvas)
+    }
+}

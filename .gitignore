@@ -1,0 +1,28 @@
+# macOS / IDE
+.DS_Store
+*.xcuserstate
+*.swp
+DerivedData/
+
+# Swift Package Manager / local build output
+.build/
+.swiftpm/
+build/
+
+# Go build and test output
+helper/bin/
+*.test
+coverage.out
+*.coverprofile
+
+# Local toolchains and caches
+.tools/
+.cache/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log

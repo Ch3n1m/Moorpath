@@ -1,0 +1,450 @@
+// FileManager's private SFTP bridge. It never loads identity contents.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pkg/sftp"
+)
+
+type site struct {
+	Host        string `json:"host"`
+	User        string `json:"user"`
+	Port        *int   `json:"port"`
+	Identity    string `json:"identity"`
+	InitialPath string `json:"initialPath"`
+}
+type request struct {
+	ctx         context.Context
+	ID          string `json:"id"`
+	Method      string `json:"method"`
+	Site        *site  `json:"site"`
+	Path        string `json:"path"`
+	Destination string `json:"destination"`
+	Policy      string `json:"policy"`
+	Mode        uint32 `json:"permissions"`
+	Target      string `json:"target"`
+}
+type entry struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	Modified int64  `json:"modified"`
+	Mode     string `json:"mode"`
+	Kind     string `json:"kind"`
+}
+type response struct {
+	ID        string  `json:"id"`
+	OK        bool    `json:"ok"`
+	Path      string  `json:"path,omitempty"`
+	Entries   []entry `json:"entries,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	Code      string  `json:"code,omitempty"`
+	Truncated bool    `json:"truncated,omitempty"`
+	Event     string  `json:"event,omitempty"`
+	Done      int64   `json:"done,omitempty"`
+	Total     int64   `json:"total,omitempty"`
+	Status    string  `json:"status,omitempty"`
+	Succeeded int     `json:"succeeded,omitempty"`
+	Failed    int     `json:"failed,omitempty"`
+	Skipped   int     `json:"skipped,omitempty"`
+}
+
+var hostPattern = regexp.MustCompile(`^[A-Za-z0-9._:%-]+$`)
+var userPattern = regexp.MustCompile(`^[A-Za-z0-9._@\\-]+$`)
+
+func sshArgs(s site) ([]string, error) {
+	if s.Host == "" || strings.HasPrefix(s.Host, "-") || !hostPattern.MatchString(s.Host) {
+		return nil, errors.New("无效的服务器地址")
+	}
+	if s.User != "" && (strings.HasPrefix(s.User, "-") || !userPattern.MatchString(s.User)) {
+		return nil, errors.New("无效的用户名")
+	}
+	args := []string{"-T", "-o", "StrictHostKeyChecking=ask", "-o", "UpdateHostKeys=no",
+		"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
+		"-o", "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o", "ControlMaster=no",
+		"-o", "ControlPath=none", "-o", "ConnectTimeout=15", "-o", "ConnectionAttempts=1",
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", "NumberOfPasswordPrompts=3"}
+	if s.User != "" {
+		args = append(args, "-l", s.User)
+	}
+	if s.Port != nil {
+		if *s.Port < 1 || *s.Port > 65535 {
+			return nil, errors.New("无效的端口")
+		}
+		args = append(args, "-p", fmt.Sprint(*s.Port))
+	}
+	if s.Identity != "" {
+		if !filepath.IsAbs(s.Identity) || strings.ContainsAny(s.Identity, "\x00\r\n") {
+			return nil, errors.New("身份文件必须是绝对路径")
+		}
+		args = append(args, "-o", "IdentitiesOnly=yes", "-i", s.Identity)
+	}
+	return append(args, "-s", "--", s.Host, "sftp"), nil
+}
+
+// Bounded stderr retained for classification only. Raw server messages are not logged or returned.
+type tailBuffer struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data = append(b.data, p...)
+	if len(b.data) > 8192 {
+		b.data = append([]byte(nil), b.data[len(b.data)-8192:]...)
+	}
+	return len(p), nil
+}
+func (b *tailBuffer) text() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.data) }
+
+type session struct {
+	client *sftp.Client
+	cmd    *exec.Cmd
+	cancel context.CancelFunc
+	wait   chan error
+	stderr *tailBuffer
+	once   sync.Once
+}
+
+func (s *session) close() {
+	s.once.Do(func() {
+		s.cancel()
+		if s.cmd.Process != nil {
+			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGTERM)
+		}
+		if s.client != nil {
+			_ = s.client.Close()
+		}
+		select {
+		case <-s.wait:
+		case <-time.After(2 * time.Second):
+			if s.cmd.Process != nil {
+				_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+			}
+			<-s.wait
+		}
+	})
+}
+
+func connect(ctx context.Context, config site, askpass string) (*session, error) {
+	return connectUsing(ctx, config, askpass, nil)
+}
+
+// configure is an internal test seam, never populated from the wire or environment.
+func connectUsing(ctx context.Context, config site, askpass string, configure func(*exec.Cmd)) (*session, error) {
+	args, err := sshArgs(config)
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(askpass) {
+		return nil, errors.New("认证辅助程序未正确打包")
+	}
+	childCtx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(childCtx, "/usr/bin/ssh", args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "SSH_ASKPASS=") && !strings.HasPrefix(v, "SSH_ASKPASS_REQUIRE=") &&
+			!strings.HasPrefix(v, "FM_AUTH_DESTINATION=") {
+			env = append(env, v)
+		}
+	}
+	cmd.Env = append(env, "SSH_ASKPASS="+askpass, "SSH_ASKPASS_REQUIRE=force", "FM_AUTH_DESTINATION="+config.Host, "LC_ALL=C")
+	if configure != nil {
+		configure(cmd)
+	}
+	stderr := &tailBuffer{}
+	cmd.Stderr = stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		_ = stdin.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		cancel()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return nil, err
+	}
+	sess := &session{cmd: cmd, cancel: cancel, wait: make(chan error, 1), stderr: stderr}
+	go func() { sess.wait <- cmd.Wait() }()
+	// Bound the entire authentication + subsystem handshake; closing kills Askpass in the process group.
+	handshake := time.AfterFunc(120*time.Second, cancel)
+	client, err := sftp.NewClientPipe(stdout, stdin, sftp.UseConcurrentWrites(false))
+	handshake.Stop()
+	if err != nil {
+		sess.close()
+		return nil, fmt.Errorf("%s", classifyConnection(stderr.text()))
+	}
+	sess.client = client
+	return sess, nil
+}
+
+func classifyConnection(stderr string) string {
+	switch {
+	case strings.Contains(stderr, "REMOTE HOST IDENTIFICATION HAS CHANGED"):
+		return "服务器主机密钥已变化，连接已阻止。请通过可信渠道核对后处理 known_hosts。"
+	case strings.Contains(stderr, "Host key verification failed"):
+		return "主机身份未通过确认，连接已取消。"
+	case strings.Contains(stderr, "Permission denied"):
+		return "认证失败或已取消。请检查用户名、密码、所选身份或 SSH agent。"
+	case strings.Contains(stderr, "subsystem request failed"):
+		return "SSH 已连接，但服务器没有提供可用的 SFTP 子系统。"
+	case strings.Contains(stderr, "Could not resolve hostname"):
+		return "无法解析服务器地址。请检查域名或 SSH 配置别名。"
+	case strings.Contains(stderr, "Connection refused"):
+		return "服务器拒绝连接。请检查 SSH 端口和服务状态。"
+	case strings.Contains(stderr, "timed out"):
+		return "连接超时。请检查网络、VPN 和服务器地址。"
+	default:
+		return "SSH/SFTP 连接失败、超时或已取消。请检查连接配置及认证提示。"
+	}
+}
+
+func listDirectory(ctx context.Context, client *sftp.Client, directory string) (string, []entry, bool, error) {
+	if directory == "" {
+		directory = "."
+	}
+	if !utf8.ValidString(directory) || strings.ContainsRune(directory, '\x00') {
+		return "", nil, false, errors.New("无效路径")
+	}
+	resolved, err := client.RealPath(directory)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if !utf8.ValidString(resolved) {
+		return "", nil, false, errors.New("目录路径不是有效 UTF-8")
+	}
+	files, err := client.ReadDirContext(ctx, resolved)
+	if err != nil {
+		return "", nil, false, err
+	}
+	// Bound JSON frame size; the library currently gathers the listing before returning.
+	truncated := len(files) > 10000
+	if truncated {
+		files = files[:10000]
+	}
+	entries := make([]entry, 0, len(files))
+	for _, f := range files {
+		name := f.Name()
+		if !utf8.ValidString(name) {
+			truncated = true
+			continue
+		}
+		if name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
+			continue
+		}
+		kind := "special"
+		if f.Mode().IsRegular() {
+			kind = "file"
+		}
+		if f.IsDir() {
+			kind = "directory"
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			kind = "symlink"
+		}
+		entries = append(entries, entry{name, path.Join(resolved, name), f.Size(), f.ModTime().Unix(), f.Mode().String(), kind})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if (entries[i].Kind == "directory") != (entries[j].Kind == "directory") {
+			return entries[i].Kind == "directory"
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	return resolved, entries, truncated, nil
+}
+
+func serve(ctx context.Context, input io.Reader, output io.Writer, askpass string) {
+	serveUsing(ctx, input, output, askpass, connect)
+}
+
+// Dependency seam for testing the entire control stream against a real SSH session.
+func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass string, dial func(context.Context, site, string) (*session, error)) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	requests := make(chan request, 8)
+	var outMu sync.Mutex
+	var cancelMu sync.Mutex
+	cancels := map[string]context.CancelFunc{}
+	send := func(r response) { outMu.Lock(); defer outMu.Unlock(); _ = json.NewEncoder(output).Encode(r) }
+	go func() {
+		defer cancel()
+		scanner := bufio.NewScanner(input)
+		scanner.Buffer(make([]byte, 4096), 64*1024)
+		for scanner.Scan() {
+			var r request
+			if err := json.Unmarshal(scanner.Bytes(), &r); err != nil || r.ID == "" {
+				send(response{ID: r.ID, Code: "invalid_request", Error: "请求格式无效"})
+				continue
+			}
+			if r.Method == "cancel" {
+				cancelMu.Lock()
+				if stop := cancels[r.Target]; stop != nil {
+					stop()
+				}
+				cancelMu.Unlock()
+				send(response{ID: r.ID, OK: true})
+				continue
+			}
+			if isOperation(r.Method) {
+				cancelMu.Lock()
+				opCtx, stop := context.WithCancel(ctx)
+				cancels[r.ID] = stop
+				cancelMu.Unlock()
+				r.ctx = opCtx
+			}
+			if r.Method == "disconnect" {
+				send(response{ID: r.ID, OK: true})
+				return
+			}
+			select {
+			case requests <- r:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var current *session
+	var disconnected <-chan struct{}
+	defer func() {
+		if current != nil {
+			current.close()
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-disconnected:
+			return
+		case r := <-requests:
+			result := response{ID: r.ID}
+			switch r.Method {
+			case "ping":
+				result.OK = true
+			case "connect":
+				disconnected = nil
+				if current != nil {
+					current.close()
+					current = nil
+				}
+				if r.Site == nil {
+					result.Code = "invalid_request"
+					result.Error = "缺少连接配置"
+					break
+				}
+				var err error
+				current, err = dial(ctx, *r.Site, askpass)
+				if err != nil {
+					result.Code = "connection"
+					result.Error = err.Error()
+					break
+				}
+				done := make(chan struct{})
+				disconnected = done
+				go func(c *sftp.Client) { _ = c.Wait(); close(done) }(current.client)
+				result.Path, result.Entries, result.Truncated, err = listDirectory(ctx, current.client, r.Site.InitialPath)
+				if err != nil {
+					// A failed initial path must not masquerade as an authentication error.
+					result.Path, result.Entries, result.Truncated, err = listDirectory(ctx, current.client, ".")
+				}
+				if err != nil {
+					current.close()
+					current = nil
+					disconnected = nil
+					result.Code = "directory"
+					result.Error = "已认证，但无法读取起始目录。"
+				} else {
+					result.OK = true
+				}
+			case "list":
+				if current == nil {
+					result.Code = "disconnected"
+					result.Error = "尚未连接服务器"
+					break
+				}
+				var err error
+				result.Path, result.Entries, result.Truncated, err = listDirectory(ctx, current.client, r.Path)
+				if err != nil {
+					result.Code = "directory"
+					result.Error = "无法读取该目录：路径不存在、权限不足或连接已中断。"
+				} else {
+					result.OK = true
+				}
+			case "upload", "download", "copy", "move", "delete", "mkdir", "create", "chmod":
+				if current == nil {
+					result.Error = "尚未连接服务器"
+					break
+				}
+				finished := make(chan struct{})
+				go func(opCtx context.Context, c *sftp.Client) {
+					select {
+					case <-finished:
+						return
+					case <-opCtx.Done():
+					}
+					timer := time.NewTimer(3 * time.Second)
+					defer timer.Stop()
+					select {
+					case <-finished:
+					case <-timer.C:
+						_ = c.Close()
+					}
+				}(r.ctx, current.client)
+				result = runOperation(r.ctx, current.client, r, send)
+				close(finished)
+
+			default:
+				result.Code = "unsupported"
+				result.Error = "不支持此文件操作。"
+			}
+			cancelMu.Lock()
+			if stop := cancels[r.ID]; stop != nil {
+				stop()
+				delete(cancels, r.ID)
+			}
+			cancelMu.Unlock()
+			send(result)
+		}
+	}
+}
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+	serve(ctx, os.Stdin, os.Stdout, os.Getenv("FM_ASKPASS_PATH"))
+}
