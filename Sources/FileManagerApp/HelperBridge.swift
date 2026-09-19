@@ -41,29 +41,33 @@ enum BridgeError: LocalizedError {
         var environment = ProcessInfo.processInfo.environment
         environment["FM_ASKPASS_PATH"] = askpass.path
         process.environment = environment
+        // Readability callbacks apply backpressure and preserve wire order on the main actor.
+        // No unbounded Task-per-event queue; EOF is delivered after all preceding frames.
         let reader = LineReader { [weak self] data in
-            Task { @MainActor in
-                guard let self, self.generation == token else { return }
-                self.receive(data)
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    guard let self, self.generation == token else { return }
+                    self.receive(data)
+                }
             }
         } onFailure: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.generation == token else { return }
-                self.failAll(BridgeError.invalidResponse)
-                self.stop()
-                self.onUnexpectedExit?()
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    guard let self, self.generation == token else { return }
+                    self.failAll(BridgeError.invalidResponse); self.stop(); self.onUnexpectedExit?()
+                }
             }
         }
-        stdout.fileHandleForReading.readabilityHandler = { handle in
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if !data.isEmpty { reader.append(data) }
-        }
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.generation == token else { return }
-                self.failAll(BridgeError.stopped)
-                self.stop()
-                self.onUnexpectedExit?()
+            else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated {
+                        guard let self, self.generation == token else { return }
+                        self.failAll(BridgeError.stopped); self.stop(); self.onUnexpectedExit?()
+                    }
+                }
             }
         }
         self.process = process; self.input = stdin.fileHandleForWriting

@@ -84,7 +84,7 @@ public struct RemoteEntry: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-public struct HelperRequest: Encodable {
+public struct HelperRequest: Codable {
     public var id: String
     public var method: String
     public var site: Site?
@@ -93,6 +93,7 @@ public struct HelperRequest: Encodable {
     public var policy: String?
     public var permissions: UInt32?
     public var target: String?
+    public var recovery: String?
     public init(id: String = UUID().uuidString, method: String, site: Site? = nil, path: String? = nil) {
         self.id = id; self.method = method; self.site = site; self.path = path
     }

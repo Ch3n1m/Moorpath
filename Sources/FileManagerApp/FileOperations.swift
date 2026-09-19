@@ -2,23 +2,6 @@ import AppKit
 import SwiftUI
 import FileManagerCore
 
-struct FileJob: Identifiable {
-    var id: String { request.id }
-    var request: HelperRequest
-    var siteID: UUID?
-    var title: String
-    var state = "queued"
-    var detail = "等待执行"
-    var done: Int64 = 0
-    var total: Int64 = 0
-    var results: [String] = []
-    var reportURL: URL?
-    var canRetry: Bool { ["failed", "cancelled", "uncertain"].contains(state) }
-    var stateLabel: String {
-        ["queued":"等待中", "running":"执行中", "cancelling":"正在取消", "completed":"完成", "failed":"部分失败", "cancelled":"已取消", "uncertain":"需核对结果"][state] ?? state
-    }
-}
-
 @MainActor extension AppModel {
     func uploadPanel() {
         guard canQueueTransfer else { return }

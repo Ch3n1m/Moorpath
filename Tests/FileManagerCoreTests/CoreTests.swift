@@ -63,3 +63,34 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(response.entries ?? [],[])
     }
 }
+
+final class RecoveryTests: XCTestCase {
+    func testInterruptedWritesAreNeverRequeued() throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let store=JobStore(directory:folder)
+        let jobs=["running","cancelling","queued","completed"].map { FileJob(request:HelperRequest(method:"upload",path:"/input"),siteID:UUID(),title:"fixture",state:$0) }
+        try store.save(jobs)
+        XCTAssertEqual(try store.load().map(\.state),["uncertain","uncertain","cancelled","completed"])
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath:store.url.path)[.posixPermissions] as? NSNumber)?.intValue,0o600)
+    }
+    func testArtifactPathsAreRecomputedAndInvalidIDsRejected() throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let store=JobStore(directory:folder)
+        var job=FileJob(request:HelperRequest(method:"download"),siteID:nil,title:"fixture")
+        job.reportURL=URL(fileURLWithPath:"/outside/secret")
+        job.request.recovery="/outside"
+        try store.save([job]);let restored=try XCTUnwrap(store.load().first)
+        XCTAssertTrue(try XCTUnwrap(restored.reportURL).path.hasPrefix(folder.path+"/"))
+        XCTAssertTrue(try XCTUnwrap(restored.request.recovery).hasPrefix(folder.path+"/"))
+        XCTAssertThrowsError(try store.folder(for:"../../other"))
+    }
+    func testCorruptJournalIsPreserved() throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let store=JobStore(directory:folder);try store.save([])
+        let bad=Data("{\"version\":9,\"jobs\":[]}".utf8);try bad.write(to:store.url)
+        XCTAssertThrowsError(try store.load());XCTAssertEqual(try Data(contentsOf:store.url),bad)
+    }
+}

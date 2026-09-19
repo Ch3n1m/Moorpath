@@ -41,6 +41,7 @@ type request struct {
 	Policy      string `json:"policy"`
 	Mode        uint32 `json:"permissions"`
 	Target      string `json:"target"`
+	Recovery    string `json:"recovery"`
 }
 type entry struct {
 	Name     string `json:"name"`
@@ -258,6 +259,7 @@ func listDirectory(ctx context.Context, client *sftp.Client, directory string) (
 		files = files[:10000]
 	}
 	entries := make([]entry, 0, len(files))
+	frameBytes := 0
 	for _, f := range files {
 		name := f.Name()
 		if !utf8.ValidString(name) {
@@ -277,7 +279,14 @@ func listDirectory(ctx context.Context, client *sftp.Client, directory string) (
 		if f.Mode()&os.ModeSymlink != 0 {
 			kind = "symlink"
 		}
-		entries = append(entries, entry{name, path.Join(resolved, name), f.Size(), f.ModTime().Unix(), f.Mode().String(), kind})
+		item := entry{name, path.Join(resolved, name), f.Size(), f.ModTime().Unix(), f.Mode().String(), kind}
+		encoded, _ := json.Marshal(item)
+		frameBytes += len(encoded) + 1
+		if frameBytes > 4*1024*1024 {
+			truncated = true
+			break
+		}
+		entries = append(entries, item)
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		if (entries[i].Kind == "directory") != (entries[j].Kind == "directory") {
@@ -300,7 +309,13 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 	var outMu sync.Mutex
 	var cancelMu sync.Mutex
 	cancels := map[string]context.CancelFunc{}
-	send := func(r response) { outMu.Lock(); defer outMu.Unlock(); _ = json.NewEncoder(output).Encode(r) }
+	send := func(r response) {
+		outMu.Lock()
+		defer outMu.Unlock()
+		if err := json.NewEncoder(output).Encode(r); err != nil {
+			cancel()
+		}
+	}
 	go func() {
 		defer cancel()
 		scanner := bufio.NewScanner(input)
@@ -405,7 +420,7 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 				} else {
 					result.OK = true
 				}
-			case "upload", "download", "copy", "move", "delete", "mkdir", "create", "chmod":
+			case "upload", "download", "copy", "move", "delete", "mkdir", "create", "chmod", "cleanup":
 				if current == nil {
 					result.Error = "尚未连接服务器"
 					break

@@ -6,8 +6,8 @@ import FileManagerCore
     @Published var jobs: [FileJob] = []
     @Published var conflictPolicy = "keepBoth"
     var activeJob: FileJob? { jobs.first { $0.state == "running" || $0.state == "cancelling" } }
-    var canOperate: Bool { connected && !busy && !demo }
-    var canQueueTransfer: Bool { connected && (!busy || activeJob != nil) && !demo }
+    var canOperate: Bool { connected && !busy && !demo && !recoveryUnavailable }
+    var canQueueTransfer: Bool { connected && (!busy || activeJob != nil) && !demo && !recoveryUnavailable }
     @Published var sites: [Site] = []
     @Published var selectedSiteID: UUID?
     @Published var entries: [RemoteEntry] = []
@@ -27,6 +27,8 @@ import FileManagerCore
     @Published var sortOrder = [KeyPathComparator(\RemoteEntry.name)]
     let demo: Bool
     private let store: SiteStore
+    private let jobStore = JobStore.standard
+    @Published var recoveryUnavailable = false
     private let bridge = HelperBridge()
     private var reportHandles: [String: FileHandle] = [:]
     private var operation = UUID()
@@ -47,6 +49,10 @@ import FileManagerCore
         if demo { loadDemo(); return }
         do { sites = try store.load(); selectedSiteID = sites.first?.id }
         catch { self.error = "读取站点配置失败：\(error.localizedDescription)"; storeUnavailable = true }
+        do {
+            jobs = try jobStore.load()
+            if jobs.contains(where: { $0.state == "uncertain" }) { notice = "已恢复上次中断的任务；请连接对应站点，核对目标或清理临时文件。" }
+        } catch { recoveryUnavailable = true; self.error = "任务记录无法读取，已保留原文件并暂停写操作：" + error.localizedDescription }
         bridge.onEvent = { [weak self] response in self?.receiveEvent(response) }
         bridge.onUnexpectedExit = { [weak self] in
             guard let self, self.connected else { return }
@@ -57,6 +63,7 @@ import FileManagerCore
             }
             self.connected = false; self.busy = false; self.entries = []; self.selection = []
             self.error = "服务器连接已中断，请重新连接。"
+            _ = self.persistJobs()
         }
     }
 
@@ -144,28 +151,35 @@ import FileManagerCore
             jobs[i].detail = "连接已停止；已提交的项目不会回滚。请核对目标后重试。"
         }
         for handle in reportHandles.values { try? handle.close() }; reportHandles.removeAll()
+        _ = persistJobs()
         operation = UUID(); bridge.stop()
         busy = false; connected = false; entries = []; selection = []; currentPath = ""
         backHistory = []; forwardHistory = []; notice = nil; error = nil
     }
     func enqueue(_ method: String, path: String, destination: String? = nil, title: String,
                  policy: String? = nil, permissions: UInt32? = nil, start: Bool = true) {
-        guard connected, !demo else { return }
+        guard connected, !demo, !recoveryUnavailable else { return }
+        guard jobs.count < 500 else { error="任务历史已达 500 条，请清除已结束任务后继续。"; return }
         guard jobs.filter({ ["queued", "running", "cancelling"].contains($0.state) }).count < 100 else {
             error = "队列最多容纳 100 个任务，请完成后再添加。"; return
         }
         var request = HelperRequest(method:method,path:path)
+        request.site = selectedSite
         request.destination = destination; request.policy = policy ?? conflictPolicy; request.permissions = permissions
         var job = FileJob(request:request,siteID:selectedSiteID,title:title)
         do {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("FileManager-" + request.id)
-            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            let directory = try jobStore.folder(for:request.id)
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let staging = directory.appendingPathComponent("Staging")
+            try FileManager.default.createDirectory(at:staging,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            job.request.recovery = staging.path
             let url = directory.appendingPathComponent("任务报告.txt")
             guard FileManager.default.createFile(atPath:url.path,contents:Data((title + "\n").utf8),attributes:[.posixPermissions:0o600]) else { throw BridgeError.remote("无法创建任务报告") }
             let handle = try FileHandle(forWritingTo:url); try handle.seekToEnd()
             reportHandles[request.id] = handle; job.reportURL = url
         } catch { self.error = "无法建立逐项报告，任务未启动：" + error.localizedDescription; return }
         jobs.append(job); showTransfers = true
+        guard persistJobs() else { return }
         if start { startNextJob() }
     }
     func receiveEvent(_ response: HelperResponse) {
@@ -183,10 +197,12 @@ import FileManagerCore
         }
     }
     func startNextJob() {
-        guard connected, !busy, activeJob == nil,
+        guard connected, !busy, !recoveryUnavailable, activeJob == nil,
               let index = jobs.firstIndex(where: { $0.state == "queued" && $0.siteID == selectedSiteID }) else { return }
         let request = jobs[index].request, token = operation
-        jobs[index].state = "running"; busy = true; error = nil
+        jobs[index].state = "running"
+        guard persistJobs() else { jobs[index].state = "cancelled"; return }
+        busy = true; error = nil
         Task {
             do {
                 let result = try await bridge.request(request)
@@ -205,21 +221,24 @@ import FileManagerCore
             }
             guard token == operation else { return }
             try? reportHandles.removeValue(forKey:request.id)?.close()
+            _ = persistJobs()
             busy = false; startNextJob()
         }
     }
     func cancelJob(_ id: String) {
         guard !demo else { return }
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        if jobs[i].state == "queued" { jobs[i].state = "cancelled"; jobs[i].detail = "尚未执行"; try? reportHandles.removeValue(forKey:id)?.close(); return }
+        if jobs[i].state == "queued" { jobs[i].state = "cancelled"; jobs[i].detail = "尚未执行"; try? reportHandles.removeValue(forKey:id)?.close(); _ = persistJobs(); return }
         guard jobs[i].state == "running" else { return }
         jobs[i].state = "cancelling"; jobs[i].detail = "等待当前数据块结束；已完成项目不会回滚"
+        _ = persistJobs()
         var request = HelperRequest(method:"cancel"); request.target = id
         Task { _ = try? await bridge.request(request) }
     }
     func retryJob(_ id: String) {
         guard canOperate, let job = jobs.first(where: { $0.id == id }), job.canRetry,
               job.siteID == selectedSiteID else { return }
+        guard job.request.site == selectedSite else { error="站点配置已变更，请恢复原连接配置后处理此任务。"; return }
         let alert = NSAlert(); alert.messageText = "重新执行此任务？"
         alert.informativeText = "请先核对目标。重试从头开始，已完成项目仍然存在；保留两者可能生成副本。"
         alert.addButton(withTitle:"取消"); alert.addButton(withTitle:"重新执行")
@@ -245,12 +264,50 @@ import FileManagerCore
         }
     }
     func clearFinishedJobs() {
-        let finished = jobs.filter { !["queued", "running", "cancelling"].contains($0.state) }
+        let finished = jobs.filter { !["queued", "running", "cancelling"].contains($0.state) && !hasStaging($0.id) }
         for job in finished {
             try? reportHandles.removeValue(forKey:job.id)?.close()
             if let url = job.reportURL { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
         }
-        jobs.removeAll { !["queued", "running", "cancelling"].contains($0.state) }
+        jobs.removeAll { job in finished.contains { $0.id == job.id } }
+        _ = persistJobs()
+    }
+    @discardableResult private func persistJobs() -> Bool {
+        if demo { return true }
+        guard !recoveryUnavailable else { return false }
+        do { try jobStore.save(jobs); return true }
+        catch { recoveryUnavailable = true; self.error = "保存任务记录失败，已暂停新的写操作：" + error.localizedDescription; return false }
+    }
+    func hasStaging(_ id: String) -> Bool {
+        guard !demo else { return false }
+        do { return !(try jobStore.stagingRecords(for:id)).isEmpty } catch { return true }
+    }
+    func cleanupStaging(_ id: String) {
+        guard canOperate, let job=jobs.first(where:{$0.id==id}), job.siteID==selectedSiteID else {return}
+        guard job.request.site == selectedSite else {error="站点配置已变更，不能清理旧站点的临时文件。";return}
+        do {
+            let records=try jobStore.stagingRecords(for:id)
+            guard !records.isEmpty else {notice="没有待清理临时文件。";return}
+            let alert=NSAlert(); alert.messageText="清理此任务的临时文件？"
+            alert.informativeText="仅检查并删除此任务记录的临时文件，不删除完整目标。记录不匹配或遇到链接时会拒绝清理。"
+            alert.addButton(withTitle:"取消");alert.addButton(withTitle:"检查并清理")
+            guard alert.runModal() == .alertSecondButtonReturn else {return}
+            for record in records { enqueue("cleanup",path:record.path,title:"临时文件清理 · " + job.title,start:false) }
+            startNextJob()
+        } catch {self.error=error.localizedDescription}
+    }
+    func prepareForSleep() {
+        guard connected || busy else {return}
+        disconnect(); notice="系统进入睡眠，连接已安全停止。唤醒后请重新连接；写任务不会自动重放。"
+    }
+    func confirmDisconnect() {
+        if activeJob != nil {
+            let alert=NSAlert();alert.messageText="停止任务并断开连接？"
+            alert.informativeText="已提交的文件不会回滚，未完成任务将保留供核对。"
+            alert.addButton(withTitle:"继续任务");alert.addButton(withTitle:"断开")
+            guard alert.runModal() == .alertSecondButtonReturn else {return}
+        }
+        disconnect()
     }
     private func apply(_ response: HelperResponse) {
         currentPath = response.path ?? "."; entries = response.entries ?? []; selection = []

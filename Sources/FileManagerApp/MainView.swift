@@ -66,7 +66,7 @@ struct MainView: View {
             }
             Spacer(minLength:24)
             VStack(alignment:.leading,spacing:8) {
-                Label("文件管理预览版",systemImage:"leaf").font(.caption.weight(.medium))
+                Label("FileManager 1.0",systemImage:"leaf").font(.caption.weight(.medium))
                 Text("通过 SSH 安全访问\n文件操作与传输已开放")
                     .font(.caption).lineSpacing(4).foregroundStyle(Palette.secondary)
             }.padding(20)
@@ -94,7 +94,7 @@ struct MainView: View {
             }
             Spacer()
             if model.selectedSite != nil {
-                Button { model.connected || model.busy ? model.disconnect() : model.connect() } label: {
+                Button { model.connected || model.busy ? model.confirmDisconnect() : model.connect() } label: {
                     Label(model.connected ? "断开" : model.busy ? "取消" : "连接",
                           systemImage:model.connected || model.busy ? "eject" : "bolt.horizontal")
                 }.buttonStyle(.bordered)
@@ -247,13 +247,14 @@ struct MainView: View {
                                             VStack(spacing:3) {
                                                 ProgressView(value:min(Double(job.done)/Double(job.total),1))
                                                 Text(ByteCountFormatter.string(fromByteCount:job.done,countStyle:.file) + " / " + ByteCountFormatter.string(fromByteCount:job.total,countStyle:.file))
-                                                    .font(.system(size:9)).foregroundStyle(Palette.secondary)
+                                                    .font(.system(size:10)).foregroundStyle(Palette.secondary)
                                             }.frame(width:110)
                                         }
                                         else {ProgressView().controlSize(.small)}
                                         Button("取消") {model.cancelJob(job.id)}.disabled(job.state == "cancelling")
                                     } else if job.state == "queued" {Button("取消") {model.cancelJob(job.id)}}
                                     else if job.canRetry {Button("重试") {model.retryJob(job.id)}.disabled(!model.canOperate || job.siteID != model.selectedSiteID)}
+                                    if model.hasStaging(job.id) { Button("清理临时文件") {model.cleanupStaging(job.id)}.disabled(!model.canOperate || job.siteID != model.selectedSiteID) }
                                     Button("详情") {model.showJobDetails(job.id)}
                                 }
                             }
@@ -277,7 +278,7 @@ struct MainView: View {
             .background(Palette.canvas).overlay(alignment:.top) {Rectangle().fill(Palette.line).frame(height:1)}
     }
     private func iconButton(_ icon:String,help:String,disabled:Bool,action:@escaping ()->Void)->some View {
-        Button(action:action) {Image(systemName:icon).frame(width:16,height:18)}.disabled(disabled).help(help)
+        Button(action:action) {Image(systemName:icon).frame(width:16,height:18)}.disabled(disabled).help(help).accessibilityLabel(help)
     }
     private func banner(_ text:String,icon:String,warning:Bool)->some View {
         HStack(alignment:.top,spacing:8) {

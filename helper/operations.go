@@ -20,7 +20,7 @@ import (
 
 func isOperation(m string) bool {
 	switch m {
-	case "upload", "download", "copy", "move", "delete", "mkdir", "create", "chmod":
+	case "upload", "download", "copy", "move", "delete", "mkdir", "create", "chmod", "cleanup":
 		return true
 	}
 	return false
@@ -35,8 +35,9 @@ type fileHandle interface {
 	Stat() (os.FileInfo, error)
 }
 type filesystem struct {
-	remote *sftp.Client
-	root   *os.Root
+	remote    *sftp.Client
+	root      *os.Root
+	localRoot string
 }
 
 func (f filesystem) stat(p string) (os.FileInfo, error) {
@@ -280,9 +281,18 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 	if !actual.Mode().IsRegular() {
 		return errors.New("来源已变更，不是普通文件")
 	}
-	temp := path.Join(path.Dir(target), ".filemanager-"+nonce()+".part")
+	id := nonce()
+	temp := path.Join(path.Dir(target), ".filemanager-"+id+".part")
+	record := stageRecord{Version: 1, ID: id, Path: temp, Destination: target, LocalRoot: dst.localRoot}
+	manifest, e := saveStage(o.req.Recovery, record)
+	if e != nil {
+		return e
+	}
 	output, e := dst.open(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if e != nil {
+		if manifest != "" {
+			_ = os.Remove(manifest)
+		}
 		return e
 	}
 	closed := false
@@ -292,8 +302,14 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 		}
 		if cleanupErr := dst.remove(temp, false); cleanupErr != nil && !os.IsNotExist(cleanupErr) {
 			o.emit(response{ID: o.req.ID, OK: true, Event: "item", Path: temp, Status: "warning", Error: "临时文件清理未确认，请重新连接后检查"})
+		} else if manifest != "" {
+			_ = os.Remove(manifest)
 		}
 	}()
+	record.Created = true
+	if _, e = saveStage(o.req.Recovery, record); e != nil {
+		return e
+	}
 	if e = dst.chmod(temp, 0600); e != nil {
 		return e
 	}
@@ -428,7 +444,7 @@ func runOperation(ctx context.Context, c *sftp.Client, r request, emit func(resp
 				break
 			}
 			defer root.Close()
-			local := filesystem{root: root}
+			local := filesystem{root: root, localRoot: filepath.Dir(localPath)}
 			if r.Method == "upload" {
 				err = o.copyTree(local, remote, filepath.Base(r.Path), r.Destination, 0)
 			} else {
@@ -482,6 +498,11 @@ func runOperation(ctx context.Context, c *sftp.Client, r request, emit func(resp
 				break
 			}
 			err = o.deleteTree(remote, clean, 0)
+		case "cleanup":
+			err = cleanStage(c, r.Path)
+			if err == nil {
+				o.item(r.Path, "completed", nil)
+			}
 		case "mkdir":
 			err = remote.mkdir(r.Path)
 			if err == nil {

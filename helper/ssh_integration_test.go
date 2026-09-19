@@ -27,7 +27,7 @@ import (
 // These tests run the real macOS OpenSSH binary against an ephemeral, loopback-only
 // SSH/SFTP fixture. All keys, host trust and SSH config are isolated in t.TempDir().
 func TestSystemSSHIntegration(t *testing.T) {
-	for _, mode := range []string{"key", "password", "agent", "encrypted-key", "first-host-accepted", "first-host-denied", "changed-host", "sftp-disabled"} {
+	for _, mode := range []string{"key", "password", "agent", "keyboard-interactive", "mfa-rejected", "proxy-jump", "openssh-sftp", "encrypted-key", "first-host-accepted", "first-host-denied", "changed-host", "sftp-disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			_, hostPrivate, err := ed25519.GenerateKey(rand.Reader)
@@ -80,7 +80,7 @@ func TestSystemSSHIntegration(t *testing.T) {
 			}
 			config := &ssh.ServerConfig{
 				PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-					if mode != "password" && string(key.Marshal()) == string(userSigner.PublicKey().Marshal()) {
+					if mode != "password" && mode != "keyboard-interactive" && mode != "mfa-rejected" && string(key.Marshal()) == string(userSigner.PublicKey().Marshal()) {
 						return nil, nil
 					}
 					return nil, errors.New("fixture key rejected")
@@ -91,6 +91,19 @@ func TestSystemSSHIntegration(t *testing.T) {
 					}
 					return nil, errors.New("fixture password rejected")
 				},
+			}
+			config.KeyboardInteractiveCallback = func(meta ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				if mode != "keyboard-interactive" && mode != "mfa-rejected" {
+					return nil, errors.New("not enabled")
+				}
+				answers, e := challenge("fixture", "two-step authentication", []string{"Password: ", "Verification code: "}, []bool{false, false})
+				if e != nil {
+					return nil, e
+				}
+				if len(answers) != 2 || answers[0] != "fixture-only-password" || answers[1] != "123456" || mode == "mfa-rejected" {
+					return nil, errors.New("invalid challenge response")
+				}
+				return nil, nil
 			}
 			config.AddHostKey(hostSigner)
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -130,6 +143,14 @@ func TestSystemSSHIntegration(t *testing.T) {
 							valid := req.Type == "subsystem" && ssh.Unmarshal(req.Payload, &payload) == nil && payload.Name == "sftp" && mode != "sftp-disabled"
 							_ = req.Reply(valid, nil)
 							if valid {
+								if mode == "openssh-sftp" {
+									command := exec.Command("/usr/libexec/sftp-server", "-e")
+									command.Stdin = channel
+									command.Stdout = channel
+									command.Stderr = io.Discard
+									_ = command.Run()
+									return
+								}
 								server, err := sftp.NewServer(channel)
 								if err != nil {
 									return
@@ -160,12 +181,30 @@ func TestSystemSSHIntegration(t *testing.T) {
 			if mode == "agent" {
 				text = fmt.Sprintf("Host *\n  UserKnownHostsFile %s\n  GlobalKnownHostsFile /dev/null\n  IdentityAgent %s\n  IdentityFile none\n  IdentitiesOnly no\n", known, agentSocket)
 			}
+			if mode == "proxy-jump" {
+				jumpPort, stopJump := startJumpFixture(t, config, port)
+				defer stopJump()
+				jumpKnown := fmt.Sprintf("[127.0.0.1]:%d %s", jumpPort, ssh.MarshalAuthorizedKey(knownKey))
+				f, e := os.OpenFile(known, os.O_APPEND|os.O_WRONLY, 0600)
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, _ = f.WriteString(jumpKnown)
+				_ = f.Close()
+				text = fmt.Sprintf("Host jump-fixture\n  HostName 127.0.0.1\n  Port %d\n  User fixture\n  IdentityFile %s\nHost 127.0.0.1\n  ProxyJump jump-fixture\n", jumpPort, identity) + text
+			}
 			if err = os.WriteFile(sshConfig, []byte(text), 0600); err != nil {
 				t.Fatal(err)
 			}
 			askpass := filepath.Join(dir, "askpass")
 			if err = os.WriteFile(askpass, []byte("#!/bin/sh\nprintf '%s\\n' 'fixture-only-password'\n"), 0700); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "keyboard-interactive" || mode == "mfa-rejected" {
+				script := "#!/bin/sh\ncase \"$1\" in\n *'Verification code:'*) printf '123456\\n';;\n *) printf 'fixture-only-password\\n';;\nesac\n"
+				if e := os.WriteFile(askpass, []byte(script), 0700); e != nil {
+					t.Fatal(e)
+				}
 			}
 			if mode == "first-host-accepted" {
 				// The native helper recognizes only this explicit OpenSSH host prompt.
@@ -190,6 +229,13 @@ func TestSystemSSHIntegration(t *testing.T) {
 			session, err := connectUsing(ctx, site{Host: "127.0.0.1", User: "fixture", Port: &port, Identity: identity}, askpass, func(cmd *exec.Cmd) {
 				cmd.Args = append([]string{cmd.Path, "-F", sshConfig}, cmd.Args[1:]...)
 			})
+			if mode == "mfa-rejected" {
+				if err == nil {
+					session.close()
+					t.Fatal("rejected MFA connected")
+				}
+				return
+			}
 			if mode == "changed-host" {
 				if err == nil {
 					session.close()
@@ -318,5 +364,72 @@ func exerciseWireCancellation(t *testing.T, sess *session, dir string) {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("protocol did not exit")
+	}
+}
+
+// The jump host permits only forwarding to this test's final destination.
+func startJumpFixture(t *testing.T, config *ssh.ServerConfig, targetPort int) (int, func()) {
+	t.Helper()
+	listener, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(done)
+		conn, e := listener.Accept()
+		if e != nil {
+			return
+		}
+		defer conn.Close()
+		go func() { <-ctx.Done(); conn.Close() }()
+		server, channels, requests, e := ssh.NewServerConn(conn, config)
+		if e != nil {
+			return
+		}
+		defer server.Close()
+		go ssh.DiscardRequests(requests)
+		for incoming := range channels {
+			var payload struct {
+				Host       string
+				Port       uint32
+				Origin     string
+				OriginPort uint32
+			}
+			if incoming.ChannelType() != "direct-tcpip" || ssh.Unmarshal(incoming.ExtraData(), &payload) != nil || payload.Host != "127.0.0.1" || payload.Port != uint32(targetPort) {
+				incoming.Reject(ssh.Prohibited, "fixture target only")
+				continue
+			}
+			destination, e := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", targetPort))
+			if e != nil {
+				incoming.Reject(ssh.ConnectionFailed, "failed")
+				continue
+			}
+			channel, requests, e := incoming.Accept()
+			if e != nil {
+				destination.Close()
+				continue
+			}
+			go ssh.DiscardRequests(requests)
+			go func() {
+				defer destination.Close()
+				defer channel.Close()
+				finished := make(chan struct{})
+				go func() { io.Copy(channel, destination); channel.CloseWrite(); close(finished) }()
+				io.Copy(destination, channel)
+				destination.Close()
+				<-finished
+			}()
+		}
+	}()
+	return listener.Addr().(*net.TCPAddr).Port, func() {
+		cancel()
+		listener.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("jump fixture did not exit")
+		}
 	}
 }

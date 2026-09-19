@@ -13,6 +13,10 @@ import AppKit
     var body: some Scene {
         Window("FileManager",id:"main") {
             MainView().environmentObject(model).preferredColorScheme(colorScheme)
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.willSleepNotification)) { _ in model.prepareForSleep() }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)) { _ in
+                    if !model.demo { model.notice="系统已唤醒。请重新连接服务器，未完成写任务不会自动重放。" }
+                }
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.disconnect() }
         }
         .defaultSize(width:1180,height:780)
@@ -24,7 +28,7 @@ import AppKit
             }
             CommandMenu("连接") {
                 Button("连接",action:model.connect).disabled(model.selectedSite == nil || model.busy || model.connected)
-                Button("断开 / 取消",action:model.disconnect).disabled(!model.connected && !model.busy)
+                Button("断开 / 取消",action:model.confirmDisconnect).disabled(!model.connected && !model.busy)
                 Divider()
                 Button("编辑服务器",action:model.editSite).disabled(model.selectedSite == nil)
             }
@@ -32,14 +36,14 @@ import AppKit
                 Button("上传…",action:model.uploadPanel).keyboardShortcut("u",modifiers:[.command,.shift]).disabled(!model.canQueueTransfer)
                 Button("下载…",action:model.downloadSelection).keyboardShortcut("d",modifiers:[.command,.shift]).disabled(!model.canQueueTransfer || model.selection.isEmpty)
                 Divider()
-                Button("新建文件夹…") {model.createItem(directory:true)}.disabled(!model.canOperate)
+                Button("新建文件夹…") {model.createItem(directory:true)}.keyboardShortcut("n",modifiers:[.command,.shift]).disabled(!model.canOperate)
                 Button("新建空文件…") {model.createItem(directory:false)}.disabled(!model.canOperate)
                 Button("重命名…",action:model.renameSelection).disabled(!model.canOperate || model.selection.count != 1)
                 Button("复制到…") {model.relocateSelection(copy:true)}.disabled(!model.canOperate || model.selection.isEmpty)
                 Button("移动到…") {model.relocateSelection(copy:false)}.disabled(!model.canOperate || model.selection.isEmpty)
-                Button("属性与权限…",action:model.attributes).disabled(!model.canOperate || model.selection.count != 1)
+                Button("属性与权限…",action:model.attributes).keyboardShortcut("i").disabled(!model.canOperate || model.selection.count != 1)
                 Divider()
-                Button("永久删除…",action:model.deleteSelection).disabled(!model.canOperate || model.selection.isEmpty)
+                Button("永久删除…",action:model.deleteSelection).keyboardShortcut(.delete,modifiers:[.command]).disabled(!model.canOperate || model.selection.isEmpty)
             }
             CommandMenu("浏览") {
                 Button("刷新",action:model.refresh).keyboardShortcut("r").disabled(!model.connected || model.busy)
