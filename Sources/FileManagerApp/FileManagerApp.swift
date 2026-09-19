@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let path=String(argument.dropFirst("--snapshot=".count))
             DispatchQueue.main.asyncAfter(deadline:.now()+2) {
                 if CommandLine.arguments.contains("--compact"), let window=NSApp.windows.first(where:{$0.isVisible}) {
-                    window.setContentSize(NSSize(width:980,height:660))
+                    window.setContentSize(NSSize(width:980,height:700))
                     window.contentView?.layoutSubtreeIfNeeded()
                 }
                 guard let view=NSApp.windows.first(where:{$0.isVisible})?.contentView,

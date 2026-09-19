@@ -1,6 +1,6 @@
 # FileManager for macOS
 
-轻量原生服务器文件管理器。当前已完成 **第二阶段：主体构建（0.2.0）**，可通过系统 SSH 认证、管理远程文件，并上传下载文件和目录。
+轻量原生服务器文件管理器。当前版本 **1.0.0**，可通过系统 SSH 认证、管理远程文件，并上传下载文件和目录。
 
 ## 运行
 
@@ -10,7 +10,7 @@
 open build/FileManager.app
 ```
 
-这是本机开发版，使用 ad-hoc 签名，尚未进行 Developer ID 签名、公证或 DMG 发布。当前已在 Apple Silicon 上构建和启动；Intel 和最低支持系统的实机验证留到收尾阶段。
+本次提供 Universal DMG：`dist/FileManager-1.0.0-universal-local-unnotarized.dmg`，附带 `.sha256` 校验文件。已验证挂载、复制安装和启动。构建为 ad-hoc 签名，**没有 Developer ID 签名或 Apple 公证**；Intel 与 macOS 14 实机尚未验证。安装详见 [安装说明](docs/INSTALL.zh-CN.md)。
 
 1. 点击“添加服务器”，输入 IP、域名、`user@host` 或已有的 SSH 配置别名。
 2. 用户名和端口可留空，继承 SSH 配置；无配置时由 OpenSSH 使用当前本机用户名和默认端口。端口请使用独立字段，不写成 `host:port`。
@@ -33,10 +33,10 @@ open build/FileManager.app
 - 删除为永久删除，包含明确确认。取消只停止剩余操作，不回滚已完成项目；取消后 I/O 若持续阻塞 3 秒，会关闭连接以停止任务。
 - 同目录随机临时文件先完成写入、大小/来源变化检查和关闭，再提交。远程覆盖要求 `posix-rename@openssh.com`；不支持时保持原文件并报告失败，可改为保留两者。新文件优先通过 hardlink 扩展防止并发覆盖，无该扩展时依赖标准 SFTP v3 RENAME 的不覆盖语义。
 - 下载通过 Go `os.Root` 限定本地访问范围。已有链接/特殊文件拒绝替换；上传下载和复制遇到链接/特殊文件会跳过并报告。删除链接只删链接本身。
-- 目录任务不是事务，部分成功会保留；连接中断可能留下 `.filemanager-<随机值>.part`，不会把它冒充完整目标，清理未确认时报告临时路径。崩溃恢复与自动清理留到第三阶段。
-- 只处理有效 UTF-8 文件名，无法无损表示的名称会跳过并提示；不将替换字符后的名称用于写操作。仅复制普通权限位，不复制 ACL、xattr、所有者、特殊权限或时间戳。
+- 目录任务不是事务，部分成功会保留；连接中断可能留下 `.filemanager-<随机值>.part`，不会把它冒充完整目标，清理未确认时报告临时路径。临时文件归属在写入前后持久记录，重连原站点后可选择检查并清理；不按名称扫描或盲删远程目录。无法确认归属时保留记录供人工核对。
+- 只处理有效 UTF-8 文件名，无法无损表示的名称会跳过并提示；不将替换字符后的名称用于写操作。新建文件和目录复制普通权限位；合并已有目录不改其权限。不复制 ACL、xattr、所有者、特殊权限或时间戳。
 - 尚未实现预览、编辑器、续传、双向同步、废纸篓。
-- 不保存密码；不实现 Keychain 自动回填。MFA 和复杂跳板配置尚未做完整兼容验证。
+- 不保存密码；不实现 Keychain 自动回填。多提示 keyboard-interactive MFA 和单级 ProxyJump 已通过受控测试；企业定制认证和复杂跳板仍需按环境验证。
 - 服务器需启用 SFTP。不能把仅 SSH 成功视为文件服务可用。
 - 列目录在后台进行，协议库目前收集整个目录后返回；界面最多展示 10,000 项并明确提示。未实现流式分页。
 - 不自动跟随符号链接。可在路径栏明确输入目标目录。
@@ -44,7 +44,9 @@ open build/FileManager.app
 - 用户自己的 SSH 配置仍可能包含 ProxyCommand、Match exec 等行为，按系统 OpenSSH 语义执行；应用不导入远程提供的配置。
 - 本地集成测试使用自动化 Askpass fixture 验证 SSH 提示链路，尚未通过真实远程服务器手动验收原生密码/指纹弹窗的完整交互。
 
-任务逐项报告写入系统临时目录中独立的 `FileManager-<任务 ID>/任务报告.txt`（目录 0700、文件 0600），不包含认证秘密；“清除已结束”会删除对应报告，退出后不恢复队列。
+任务与逐项报告保存在 `~/Library/Application Support/FileManager/Tasks/`（目录 0700、文件 0600），不包含认证秘密。重启后恢复任务供核对，写操作不会自动重放。界面保留最近 200 条结果，重启后保留最近 20 条摘要，完整报告可导出。“清除已结束”只移除没有遗留临时记录的任务。活动队列最多 100 条，历史最多 500 条。
+
+睡眠会停止连接并记录未确认任务；唤醒后显式重连。任务记录损坏时保留原文件并暂停写操作。若站点配置已改变，旧任务的重试/清理会被阻止，避免操作另一台服务器。
 
 站点信息保存在 `~/Library/Application Support/FileManager/sites.json`，权限为 0600。未知版本/损坏文件会保留并阻止覆盖。该文件不保存密码，但包含服务器地址与身份路径，请按个人配置保管。
 
@@ -54,7 +56,8 @@ open build/FileManager.app
 
 ```sh
 scripts/build.sh          # debug .app
-scripts/build.sh release  # 优化构建
+scripts/build.sh release universal  # 双架构优化构建
+scripts/release.sh        # 从干净 Git 工作树生成 DMG
 ```
 
 脚本优先使用项目 `.tools/go/bin/go`，其次使用 PATH 中的 Go，也可通过 `GO_BINARY` 指定绝对路径。首次 Go 构建需要下载公开依赖。缓存位于项目 `.cache`，不提交版本管理；最终 `.app` 内含 helper，终端用户无需安装 Go。
@@ -66,11 +69,12 @@ scripts/build.sh release  # 优化构建
 ```sh
 scripts/test.sh
 scripts/test-integration.sh
+scripts/test-performance.sh
 ```
 
 基础测试：Swift 数据模型、参数验证、站点保存、身份路径发现；Go SSH 参数、协议读目录、文件操作、冲突与原子提交、取消/断线保护、本地目录限制、来源变化、退出清理与 race detector。
 
-集成测试：真实 `/usr/bin/ssh` 连接回环地址上的临时测试服务，覆盖普通密钥、密码、独立 agent、加密私钥、首次指纹接受/拒绝、主机密钥变化和 SFTP 未启用。每种成功认证后均执行文件/目录上传下载及 CRUD，通过 SHA-256 比较内容；密钥场景另外验证 JSON 控制协议的带外取消。服务仅接受 SFTP 子系统，不提供 shell/exec。测试密钥/配置都在临时目录，不需要也不修改真实站点配置。此脚本需要允许绑定本机回环端口。
+集成测试：真实 `/usr/bin/ssh` 连接回环地址上的临时测试服务，覆盖普通密钥、密码、独立 agent、加密私钥、多提示 MFA/拒绝、ProxyJump、系统 OpenSSH SFTP、首次指纹接受/拒绝、主机密钥变化和 SFTP 未启用。每种成功认证后均执行文件/目录上传下载及 CRUD，通过 SHA-256 比较内容；密钥场景另外验证 JSON 控制协议的带外取消。服务仅接受 SFTP 子系统，不提供 shell/exec。测试密钥/配置都在临时目录，不需要也不修改真实站点配置。此脚本需要允许绑定本机回环端口。
 
 显式演示模式仅用于布局检查，不保存站点、不连接网络，示例文件和任务带有“演示”标记：
 
@@ -79,7 +83,7 @@ open -n build/FileManager.app --args --demo --light
 open -n build/FileManager.app --args --demo --dark
 ```
 
-当前窗口自身渲染图：`design/implemented/phase2-light.png`、`design/implemented/phase2-dark.png`；它们是已实现 SwiftUI 界面的演示数据截图，不是前期 ImageGen 概念图。
+当前窗口自身渲染图：`design/implemented/release/light-compact.png`、`design/implemented/release/dark.png`；它们是已实现 SwiftUI 界面的演示数据截图，不是前期 ImageGen 概念图。
 
 ## 工程组织
 
@@ -90,3 +94,5 @@ open -n build/FileManager.app --args --demo --dark
 - `Resources/Licenses`：随包分发的第三方许可证。
 
 开发阶段与验收见 [IMPLEMENTATION.md](IMPLEMENTATION.md)，设计和开源调研见 [research/OPEN_SOURCE_RESEARCH.md](research/OPEN_SOURCE_RESEARCH.md)。
+
+发布与公证流水线见 [RELEASING.md](docs/RELEASING.md)，本次实测和未验证边界见 [1.0 验收记录](research/PHASE_3_ACCEPTANCE.md)。

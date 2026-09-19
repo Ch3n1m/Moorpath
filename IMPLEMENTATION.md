@@ -1,8 +1,8 @@
 # 三阶段实施计划
 
-确认日期：2026-09-19。用户已授权按阶段实施；本轮范围为第二阶段。
+确认日期：2026-09-19。用户已授权按阶段实施；本轮范围为第三阶段及 1.0 交付。
 
-当前进度：**第一、第二阶段已完成（2026-09-19）**。第三阶段尚未开始。构建产物为 `build/FileManager.app`，使用说明见 [README.md](README.md)，具体验收与已知限制见 [第一阶段验收](research/PHASE_1_ACCEPTANCE.md) 和 [第二阶段验收](research/PHASE_2_ACCEPTANCE.md)。
+当前进度：**1.0.0 本地 Universal 发行构建已完成（2026-09-20）**。第三阶段工程、自动验证与本地 DMG 已交付；Developer ID/公证和未具备环境的实机验证明确保留，详见 [第三阶段验收](research/PHASE_3_ACCEPTANCE.md)。构建产物为 `build/FileManager.app`，使用说明见 [README.md](README.md)，具体验收与已知限制见 [第一阶段验收](research/PHASE_1_ACCEPTANCE.md) 和 [第二阶段验收](research/PHASE_2_ACCEPTANCE.md)。
 
 ## 已确定的界面方向
 

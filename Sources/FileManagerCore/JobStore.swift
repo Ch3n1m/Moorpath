@@ -53,7 +53,11 @@ public struct JobStore {
     }
     public func save(_ jobs: [FileJob]) throws {
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        let data=try JSONEncoder().encode(Document(version:1,jobs:jobs))
+        let compact = jobs.map { original -> FileJob in
+            var job=original; job.results=Array(job.results.suffix(20)); return job
+        }
+        let data=try JSONEncoder().encode(Document(version:1,jobs:compact))
+        guard data.count <= 32*1024*1024 else { throw SiteStore.StoreError.unsupportedVersion }
         try data.write(to:url,options:.atomic)
         try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
     }
