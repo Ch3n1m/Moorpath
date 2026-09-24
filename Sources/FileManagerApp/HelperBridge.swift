@@ -77,7 +77,10 @@ enum BridgeError: LocalizedError {
 
     func request(_ request: HelperRequest) async throws -> HelperResponse {
         guard process?.isRunning == true, let input else { throw BridgeError.stopped }
-        var data = try JSONEncoder().encode(request); data.append(0x0a)
+        // Local navigation history is not part of the bounded helper control frame.
+        var wireRequest = request
+        wireRequest.site?.workspace = nil
+        var data = try JSONEncoder().encode(wireRequest); data.append(0x0a)
         let token = generation
         return try await withCheckedThrowingContinuation { continuation in
             pending[request.id] = continuation

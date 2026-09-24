@@ -17,7 +17,7 @@
 
 ## 验证
 
-- Swift 核心回归：旧配置兼容、路径准确保存与去重/上限、站点隔离、任务连接身份判断、只读方法白名单及敏感路径边界。
+- Swift 核心回归：18 项通过；旧配置兼容、路径准确保存与去重/上限、站点隔离、任务连接身份判断、只读方法白名单及敏感路径边界。
 - Go race 回归：建立只读会话后，upload/copy/move/delete/mkdir/create/chmod/cleanup 全部被 helper 拒绝；请求内伪造可写站点不能降级会话；原文件内容保留，下载与列表成功。
 - 完整受控系统 SSH 集成回归：key/password/agent/keyboard-interactive/MFA rejection/ProxyJump/OpenSSH SFTP/encrypted key/首次主机接受与拒绝/主机变化/SFTP 不可用均通过。测试仅使用临时 loopback fixture，不修改真实服务器。
 - 性能回归：128 MiB 上传+下载、12,000 项目录（返回上限 10,000）通过；本机内存协议环境约 962 MiB/s，不能当作 VPS 网络性能承诺。
@@ -29,4 +29,4 @@
 
 ## 分发边界
 
-发布 Universal（arm64 + x86_64）macOS 14+ 包。当前机器无可用 Developer ID，采用明确标注的 ad-hoc / local-unnotarized 构建；没有 Apple 公证。跨架构编译不等于 Intel/macOS 14 实机验收，真实 VPS 上人工认证弹窗与长期使用验证仍未覆盖。
+已完成 Universal（arm64 + x86_64）macOS 14+ 包、SHA-256、DMG 挂载、临时复制安装、签名和版本核对及安装副本启动。导航元数据不进入 helper 控制帧或任务快照，避免长路径历史挤占协议帧和任务记录。当前机器无可用 Developer ID，采用明确标注的 ad-hoc / local-unnotarized 构建；没有 Apple 公证。跨架构编译不等于 Intel/macOS 14 实机验收，真实 VPS 上人工认证弹窗与长期使用验证仍未覆盖。

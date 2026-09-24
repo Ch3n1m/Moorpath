@@ -208,6 +208,7 @@ import FileManagerCore
         }
         var request = HelperRequest(method:method,path:path)
         request.site = selectedSite
+        request.site?.workspace = nil
         request.destination = destination; request.policy = policy ?? conflictPolicy; request.permissions = permissions
         var job = FileJob(request:request,siteID:selectedSiteID,title:title)
         do {
