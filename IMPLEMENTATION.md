@@ -1,5 +1,7 @@
 # 三阶段实施计划
 
+2026-09-24 更新：应用正式命名 **Moorpath · 泊径 1.1.0**，新增每站点固定/最近目录、快速前往、绝对路径复制、只读连接与敏感权限提示。沿用原生界面、单连接/单任务架构与兼容存储路径。见 [1.1 产品决策与验收](research/RELEASE_1_1_ACCEPTANCE.md)。下文保留 1.0 阶段记录。
+
 确认日期：2026-09-19。用户已授权按阶段实施；本轮范围为第三阶段及 1.0 交付。
 
 当前进度：**1.0.0 本地 Universal 发行构建已完成（2026-09-20）**。第三阶段工程、自动验证与本地 DMG 已交付；Developer ID/公证和未具备环境的实机验证明确保留，详见 [第三阶段验收](research/PHASE_3_ACCEPTANCE.md)。构建产物为 `build/FileManager.app`，使用说明见 [README.md](README.md)，具体验收与已知限制见 [第一阶段验收](research/PHASE_1_ACCEPTANCE.md) 和 [第二阶段验收](research/PHASE_2_ACCEPTANCE.md)。

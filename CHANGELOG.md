@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-09-24
+
+Moorpath · 泊径: the first feature update for personal VPS workflows. Renamed the app and release artifacts while keeping the bundle identifier, site storage and task journals compatible.
+
+- Per-server pinned folders (20) and recent successful locations (10), quick navigation with ⌘K, explicit common VPS paths, and multi-selection absolute-path copying with ⌘⌥C.
+- Optional read-only connections, enforced at UI, enqueue, dispatch and helper boundaries. Browsing/downloads remain available; writes, retries and remote cleanup cannot bypass the session policy.
+- Filename-based sensitive-file hints and confirmation before opening group/other permissions. Contextual hints for configuration, logs and web/service directories.
+- Regression coverage for legacy configuration, task identity, bounded navigation metadata and helper-level write rejection with successful downloads.
+
 
 - Add a compact used/total capacity bar for the current remote directory's filesystem, with account-available space in its tooltip and accessible description. Refresh on connection, directory listing and post-task refresh; unsupported, invalid or timed-out capacity queries degrade without blocking file operations.
 - Document native UI constraints in DESIGN.md and record naming/product research without changing the application name.

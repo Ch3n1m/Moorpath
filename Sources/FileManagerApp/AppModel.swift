@@ -305,7 +305,7 @@ import FileManagerCore
         alert.accessoryView = scroll; alert.addButton(withTitle:"关闭")
         if job.reportURL != nil { alert.addButton(withTitle:"导出完整报告…") }
         if alert.runModal() == .alertSecondButtonReturn, let source = job.reportURL {
-            let panel = NSSavePanel(); panel.nameFieldStringValue = "FileManager-任务报告.txt"
+            let panel = NSSavePanel(); panel.nameFieldStringValue = "Moorpath-任务报告.txt"
             if panel.runModal() == .OK, let destination = panel.url {
                 do { try Data(contentsOf:source).write(to:destination,options:.atomic) }
                 catch { self.error = "报告导出失败：" + error.localizedDescription }
@@ -376,11 +376,14 @@ import FileManagerCore
         if CommandLine.arguments.contains("--demo-long-name") { sites[0].name = "Production · Asia Shanghai · Application Server" }
         selectedSiteID = sites[0].id; currentPath = "/var/www/website"; connected = true
         sites[0].workspace = ServerWorkspace(pinned: ["/var/www/website", "/var/log"], recent: ["/var/www/website", "/etc/nginx"])
-        let names = ["assets","config","logs","public","index.html","nginx.conf","package.json","README.md"]
+        let names = ["assets","config","logs","public","index.html","nginx.conf",".env.production","server.key"]
         entries = names.enumerated().map { index,name in
             RemoteEntry(name:name,path:currentPath+"/"+name,size:index<4 ? 0 : Int64((12-index)*1024),
                 modified:1_789_776_120,mode:index<4 ? "drwxr-xr-x" : "-rw-r--r--",kind:index<4 ? "directory" : "file")
         }
+        if CommandLine.arguments.contains("--demo-read-only") { sessionReadOnly = true }
+        if CommandLine.arguments.contains("--demo-paths") { showPathSheet = true }
+        if CommandLine.arguments.contains("--demo-disconnected") { connected = false; entries = []; currentPath = "" }
         selection = [currentPath+"/index.html"]
         jobs = [FileJob(request:HelperRequest(method:"upload"),siteID:selectedSiteID,title:"上传 · release.zip",state:"running",detail:"release.zip · 124 MB / 200 MB",done:124_000_000,total:200_000_000),
                 FileJob(request:HelperRequest(method:"download"),siteID:selectedSiteID,title:"下载 · access.log",state:"completed",detail:"完成 1 · 跳过 0 · 失败 0")]

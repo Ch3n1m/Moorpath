@@ -27,7 +27,7 @@ if confirm {
     input = field
 }
 app.activate(ignoringOtherApps: true)
-alert.window.title = "FileManager · \(destination)"
+alert.window.title = "Moorpath · \(destination)"
 if let input { alert.window.initialFirstResponder = input }
 let result = alert.runModal()
 if confirm {

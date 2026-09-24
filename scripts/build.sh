@@ -19,7 +19,7 @@ case "$ARCH_MODE" in
     universal) ARCHES=(arm64 x86_64);;
     *) echo 'Architecture must be native or universal' >&2; exit 1;;
 esac
-APP="$ROOT/build/FileManager.app"
+APP="$ROOT/build/Moorpath.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 APP_PARTS=(); ASKPASS_PARTS=(); HELPER_PARTS=()
 for ARCH in "${ARCHES[@]}"; do

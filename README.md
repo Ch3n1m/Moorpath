@@ -1,16 +1,16 @@
-# FileManager for macOS
+# Moorpath · 泊径 for macOS
 
-轻量原生服务器文件管理器。当前版本 **1.0.0**，可通过系统 SSH 认证、管理远程文件，并上传下载文件和目录。
+面向个人 VPS 的轻量原生文件管理器。当前版本 **1.1.0**，可通过系统 SSH 认证、管理远程文件，并上传下载文件和目录。
 
 ## 运行
 
-本次构建产物位于 `build/FileManager.app`，可在 Finder 双击打开，或在项目目录执行：
+本次构建产物位于 `build/Moorpath.app`，可在 Finder 双击打开，或在项目目录执行：
 
 ```sh
-open build/FileManager.app
+open build/Moorpath.app
 ```
 
-本次提供 Universal DMG：`dist/FileManager-1.0.0-universal-local-unnotarized.dmg`，附带 `.sha256` 校验文件。已验证挂载、复制安装和启动。构建为 ad-hoc 签名，**没有 Developer ID 签名或 Apple 公证**；Intel 与 macOS 14 实机尚未验证。安装详见 [安装说明](docs/INSTALL.zh-CN.md)。
+本次提供 Universal DMG：`dist/Moorpath-1.1.0-universal-local-unnotarized.dmg`，附带 `.sha256` 校验文件。已验证挂载、复制安装和启动。构建为 ad-hoc 签名，**没有 Developer ID 签名或 Apple 公证**；Intel 与 macOS 14 实机尚未验证。安装详见 [安装说明](docs/INSTALL.zh-CN.md)。
 
 1. 点击“添加服务器”，输入 IP、域名、`user@host` 或已有的 SSH 配置别名。
 2. 用户名和端口可留空，继承 SSH 配置；无配置时由 OpenSSH 使用当前本机用户名和默认端口。端口请使用独立字段，不写成 `host:port`。
@@ -26,7 +26,18 @@ open build/FileManager.app
 
 服务器标题右侧显示当前目录所在磁盘的容量条和“已用 / 总量”（如 `18 GB / 25 GB`）。悬停可查看当前账号可用空间；连接、目录刷新和任务结束后更新。服务器须支持 SFTP `statvfs@openssh.com` 扩展；不支持或无法查询时显示 `— / —`。此数值不是服务器所有磁盘之和，也不代表用户配额。
 
-设计约束见 [DESIGN.md](DESIGN.md)。名称与未来特色功能仍处于提案阶段，见 [2026-09 产品方向调研](research/PRODUCT_DIRECTION_2026-09.md)。本轮容量功能验收见 [容量验收](research/DISK_CAPACITY_ACCEPTANCE.md)；上述旧版 DMG 不包含此新增功能，请运行本地重新构建的 `.app`。
+设计约束见 [DESIGN.md](DESIGN.md)。本次正式采用 **Moorpath · 泊径**，保留原 FileManager 的 Bundle ID 与配置目录，升级无需重新配置服务器。请先退出旧版，避免两个版本同时运行。
+
+## 日常 VPS 工作流
+
+- 在侧栏固定当前目录或通过目录右键固定；每台服务器最多 20 个，互不混用。
+- ⌘K / ⌘⇧G 快速前往，直接输入路径或选择固定目录、最近 10 个访问位置、起始目录、配置、日志与网站路径。只记成功访问，不扫描服务器，不自动重放任务。最近记录可清除。
+- ⌘⌥C 复制所选文件的全部绝对路径；未选择文件时复制当前目录。
+- 编辑服务器，启用“只读连接”：允许浏览、属性查看和下载，界面与 helper 均禁止远程写操作（包括重试与临时文件清理）。更改需重新连接；这是应用防误操作，不替代服务器账号权限。
+- `.env`、常见密钥、凭据等名称有敏感提示；向其他用户开放其权限前额外确认。仅按名称判断，不读取或上传内容，不承诺识别所有秘密。
+- `/etc`、`/var/log`、`/var/www`、`/srv` 的目录提示说明常见用途。路径不存在或权限不足时仍留在原目录。
+
+本次仍保留永久删除确认与默认“保留两者”。废纸篓、自动备份、安全编辑、传输中浏览留待独立实现；当前没有撤销或版本恢复能力。
 
 ## 当前边界
 
@@ -83,8 +94,8 @@ scripts/test-performance.sh
 显式演示模式仅用于布局检查，不保存站点、不连接网络，示例文件和任务带有“演示”标记：
 
 ```sh
-open -n build/FileManager.app --args --demo --light
-open -n build/FileManager.app --args --demo --dark
+open -n build/Moorpath.app --args --demo --light
+open -n build/Moorpath.app --args --demo --dark
 ```
 
 当前窗口自身渲染图：`design/implemented/release/light-compact.png`、`design/implemented/release/dark.png`；它们是已实现 SwiftUI 界面的演示数据截图，不是前期 ImageGen 概念图。

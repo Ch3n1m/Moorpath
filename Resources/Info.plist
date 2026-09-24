@@ -2,12 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.filemanager.desktop</string>
-<key>CFBundleName</key><string>FileManager</string>
-<key>CFBundleDisplayName</key><string>FileManager</string>
+<key>CFBundleName</key><string>Moorpath</string>
+<key>CFBundleDisplayName</key><string>Moorpath · 泊径</string>
 <key>CFBundleExecutable</key><string>FileManager</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>100</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>110</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Ch3n1m</string>

@@ -33,7 +33,7 @@ struct MainView: View {
 
     private var sidebar: some View {
         VStack(alignment:.leading,spacing:0) {
-            HStack { Text("FileManager").font(.system(size:15,weight:.semibold)); Spacer() }
+            HStack { Text("Moorpath").font(.system(size:15,weight:.semibold)); Spacer() }
                 .padding(.leading,76).padding(.top,15).padding(.bottom,32)
             Text("服务器").font(.system(size:11,weight:.semibold)).foregroundStyle(Palette.secondary)
                 .padding(.horizontal,20).padding(.bottom,10)
@@ -87,7 +87,7 @@ struct MainView: View {
             }
             Spacer(minLength:24)
             VStack(alignment:.leading,spacing:8) {
-                Label("FileManager 1.1",systemImage:"leaf").font(.caption.weight(.medium))
+                Label("Moorpath · 泊径 1.1",systemImage:"leaf").font(.caption.weight(.medium))
                 Text("通过 SSH 安全访问\n为个人 VPS 日常维护而做")
                     .font(.caption).lineSpacing(4).foregroundStyle(Palette.secondary)
             }.padding(20)
@@ -234,7 +234,7 @@ struct MainView: View {
                 .contextMenu(forSelectionType:String.self) { ids in
                     if let entry=model.entries.first(where:{ids.contains($0.id)}) {
                         if entry.isDirectory {Button("打开目录") {model.open(entry)}}
-                        Button("下载…") {model.selection=ids;model.downloadSelection()}.disabled(!model.canOperate)
+                        Button("下载…") {model.selection=ids;model.downloadSelection()}.disabled(!model.canQueueTransfer)
                         Button("重命名…") {model.selection=ids;model.renameSelection()}.disabled(!model.canOperate || ids.count != 1)
                         Button("复制到…") {model.selection=ids;model.relocateSelection(copy:true)}.disabled(!model.canOperate)
                         Button("移动到…") {model.selection=ids;model.relocateSelection(copy:false)}.disabled(!model.canOperate)

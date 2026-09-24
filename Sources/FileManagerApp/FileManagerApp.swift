@@ -11,7 +11,7 @@ import AppKit
         return appearance == "dark" ? .dark : appearance == "light" ? .light : nil
     }
     var body: some Scene {
-        Window("FileManager",id:"main") {
+        Window("Moorpath · 泊径",id:"main") {
             MainView().environmentObject(model).preferredColorScheme(colorScheme)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.willSleepNotification)) { _ in model.prepareForSleep() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)) { _ in
