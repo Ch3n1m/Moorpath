@@ -24,6 +24,9 @@ struct ConnectionSheet: View {
                 TextField("服务器",text:$site.host,prompt:Text("IP、域名、user@host 或 SSH 别名"))
                 TextField("用户名",text:$site.user,prompt:Text("留空继承 SSH 配置或本机用户名"))
                 TextField("端口",text:$portText,prompt:Text("自动（SSH 配置 / 22）"))
+                Toggle("只读连接（浏览和下载）", isOn: Binding(get: { site.readOnly == true }, set: { site.readOnly = $0 }))
+                Text("适合检查生产服务器。修改此设置需重新连接；不改变服务器权限。")
+                    .font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("身份与起始目录",isExpanded:$showAdvanced) {
                     VStack(alignment:.leading,spacing:10) {
                         HStack {

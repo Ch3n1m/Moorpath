@@ -6,7 +6,11 @@ import FileManagerCore
     @Published var jobs: [FileJob] = []
     @Published var conflictPolicy = "keepBoth"
     var activeJob: FileJob? { jobs.first { $0.state == "running" || $0.state == "cancelling" } }
-    var canOperate: Bool { connected && !busy && !demo && !recoveryUnavailable }
+    @Published private(set) var sessionReadOnly = false
+    var canInspect: Bool { connected && !busy && !demo && !recoveryUnavailable }
+    var canOperate: Bool { canInspect && !sessionReadOnly }
+    var canUpload: Bool { canQueueTransfer && !sessionReadOnly }
+    var workspace: ServerWorkspace { selectedSite?.workspace ?? ServerWorkspace() }
     var canQueueTransfer: Bool { connected && (!busy || activeJob != nil) && !demo && !recoveryUnavailable }
     @Published var sites: [Site] = []
     @Published var selectedSiteID: UUID?
@@ -77,7 +81,11 @@ import FileManagerCore
         guard !storeUnavailable else { throw SiteStore.StoreError.unsupportedVersion }
         let site = try site.validated()
         var newSites = sites
-        if let index = newSites.firstIndex(where: {$0.id == site.id}) { newSites[index] = site }
+        if let index = newSites.firstIndex(where: {$0.id == site.id}) {
+            var updated = site
+            if !site.sameConnection(as: newSites[index]) { updated.workspace = nil }
+            newSites[index] = updated
+        }
         else { newSites.append(site) }
         if !demo { try store.save(newSites) }
         disconnect(); sites = newSites; selectedSiteID = site.id
@@ -108,6 +116,7 @@ import FileManagerCore
                 try bridge.start()
                 let result = try await bridge.request(HelperRequest(method:"connect", site:site))
                 guard token == operation else { return }
+                sessionReadOnly = site.readOnly == true
                 apply(result); connected = true; busy = false
             } catch {
                 guard token == operation else { return }
@@ -136,6 +145,29 @@ import FileManagerCore
             }
         }
     }
+    func updateWorkspace(_ change: (inout ServerWorkspace) -> Void) {
+        guard let index = sites.firstIndex(where: { $0.id == selectedSiteID }), !storeUnavailable else { return }
+        var updated = sites, value = workspace
+        change(&value); updated[index].workspace = value.sanitized()
+        do { if !demo { try store.save(updated) }; sites = updated }
+        catch { self.error = "无法保存常用位置：" + error.localizedDescription }
+    }
+    func togglePin(_ path: String) {
+        guard ServerWorkspace.valid(path) else { return }
+        if !workspace.pinned.contains(path), workspace.pinned.count >= 20 {
+            notice = "每台服务器最多固定 20 个目录，请先移除不再使用的位置。"; return
+        }
+        updateWorkspace { value in
+            if value.pinned.contains(path) { value.pinned.removeAll { $0 == path } }
+            else { value.pinned.append(path) }
+        }
+    }
+    func copyPaths() {
+        let paths = entries.filter { selection.contains($0.id) }.map(\.path)
+        let value = paths.isEmpty ? currentPath : paths.joined(separator: "\n")
+        guard connected, !value.isEmpty else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
+    }
     func refresh() { navigate(currentPath, recordHistory:false) }
     func goUp() { navigate(RemotePath.parent(of:currentPath)) }
     func goBack() {
@@ -160,12 +192,16 @@ import FileManagerCore
         _ = persistJobs()
         operation = UUID(); bridge.stop()
         busy = false; connected = false; entries = []; selection = []; currentPath = ""
+        sessionReadOnly = false
         diskUsage = nil; diskStatus = "unavailable"
         backHistory = []; forwardHistory = []; notice = nil; error = nil
     }
     func enqueue(_ method: String, path: String, destination: String? = nil, title: String,
                  policy: String? = nil, permissions: UInt32? = nil, start: Bool = true) {
         guard connected, !demo, !recoveryUnavailable else { return }
+        guard ServerSafety.allows(method, readOnly: sessionReadOnly) else {
+            error = "当前连接为只读。请编辑服务器设置并重新连接后修改文件。"; return
+        }
         guard jobs.count < 500 else { error="任务历史已达 500 条，请清除已结束任务后继续。"; return }
         guard jobs.filter({ ["queued", "running", "cancelling"].contains($0.state) }).count < 100 else {
             error = "队列最多容纳 100 个任务，请完成后再添加。"; return
@@ -207,6 +243,9 @@ import FileManagerCore
         guard connected, !busy, !recoveryUnavailable, activeJob == nil,
               let index = jobs.firstIndex(where: { $0.state == "queued" && $0.siteID == selectedSiteID }) else { return }
         let request = jobs[index].request, token = operation
+        guard ServerSafety.allows(request.method, readOnly: sessionReadOnly) else {
+            cancelJob(request.id); startNextJob(); return
+        }
         jobs[index].state = "running"
         guard persistJobs() else { jobs[index].state = "cancelled"; return }
         busy = true; error = nil
@@ -245,9 +284,10 @@ import FileManagerCore
         Task { _ = try? await bridge.request(request) }
     }
     func retryJob(_ id: String) {
-        guard canOperate, let job = jobs.first(where: { $0.id == id }), job.canRetry,
+        guard canInspect, let job = jobs.first(where: { $0.id == id }), job.canRetry,
               job.siteID == selectedSiteID else { return }
-        guard job.request.site == selectedSite else { error="站点配置已变更，请恢复原连接配置后处理此任务。"; return }
+        guard ServerSafety.allows(job.request.method, readOnly: sessionReadOnly) else { error="当前连接为只读，不能重试写操作。"; return }
+        guard job.request.site?.sameConnection(as: selectedSite) == true else { error="站点配置已变更，请恢复原连接配置后处理此任务。"; return }
         let alert = NSAlert(); alert.messageText = "重新执行此任务？"
         alert.informativeText = "请先核对目标。重试从头开始，已完成项目仍然存在；保留两者可能生成副本。"
         alert.addButton(withTitle:"取消"); alert.addButton(withTitle:"重新执行")
@@ -293,7 +333,7 @@ import FileManagerCore
     }
     func cleanupStaging(_ id: String) {
         guard canOperate, let job=jobs.first(where:{$0.id==id}), job.siteID==selectedSiteID else {return}
-        guard job.request.site == selectedSite else {error="站点配置已变更，不能清理旧站点的临时文件。";return}
+        guard job.request.site?.sameConnection(as: selectedSite) == true else {error="站点配置已变更，不能清理旧站点的临时文件。";return}
         do {
             let records=try jobStore.stagingRecords(for:id)
             guard !records.isEmpty else {notice="没有待清理临时文件。";return}
@@ -322,6 +362,7 @@ import FileManagerCore
         diskUsage = response.disk.flatMap { $0.isValid ? $0 : nil }
         diskStatus = response.diskStatus ?? "unavailable"
         currentPath = response.path ?? "."; entries = response.entries ?? []; selection = []
+        if workspace.recent.first != currentPath { updateWorkspace { $0.visit(currentPath) } }
         if response.truncated == true { notice = "部分项目未显示：超过 10,000 项或文件名不是有效 UTF-8。筛选仅针对已加载结果。" }
     }
     private func loadDemo() {
@@ -334,6 +375,7 @@ import FileManagerCore
         if CommandLine.arguments.contains("--demo-disk-full") { diskUsage = DiskUsage(total:25_000_000_000,used:25_000_000_000,available:0) }
         if CommandLine.arguments.contains("--demo-long-name") { sites[0].name = "Production · Asia Shanghai · Application Server" }
         selectedSiteID = sites[0].id; currentPath = "/var/www/website"; connected = true
+        sites[0].workspace = ServerWorkspace(pinned: ["/var/www/website", "/var/log"], recent: ["/var/www/website", "/etc/nginx"])
         let names = ["assets","config","logs","public","index.html","nginx.conf","package.json","README.md"]
         entries = names.enumerated().map { index,name in
             RemoteEntry(name:name,path:currentPath+"/"+name,size:index<4 ? 0 : Int64((12-index)*1024),

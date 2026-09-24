@@ -4,14 +4,14 @@ import FileManagerCore
 
 @MainActor extension AppModel {
     func uploadPanel() {
-        guard canQueueTransfer else { return }
+        guard canUpload else { return }
         let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true; panel.prompt = "上传"; panel.message = "上传到 \(currentPath)；同名处理：\(policyLabel)"
         if panel.runModal() == .OK { upload(panel.urls) }
     }
     var policyLabel: String { ["keepBoth":"保留两者", "skip":"跳过", "replace":"替换文件、合并目录"][conflictPolicy] ?? "保留两者" }
     func upload(_ urls: [URL]) {
-        guard canQueueTransfer else { return }
+        guard canUpload else { return }
         for url in urls where url.isFileURL {
             enqueue("upload", path:url.path, destination:join(currentPath,url.lastPathComponent), title:"上传 · \(url.lastPathComponent)", start:false)
         }
@@ -52,10 +52,23 @@ import FileManagerCore
         startNextJob()
     }
     func attributes() {
-        guard canOperate, let entry=selectedEntry else{return}
+        guard canInspect, let entry=selectedEntry else{return}
         let text="\(entry.path)\n类型：\(entry.kind) · \(entry.size) 字节\n权限：\(entry.mode)\n修改：\(Date(timeIntervalSince1970:Double(entry.modified)))\n填写三位八进制权限可修改，例如 644 或 755；留空仅查看。"
+        if sessionReadOnly {
+            let alert = NSAlert(); alert.messageText = "属性 · 只读连接"
+            alert.informativeText = "\(entry.path)\n类型：\(entry.kind) · \(entry.size) 字节\n权限：\(entry.mode)\n修改：\(Date(timeIntervalSince1970:Double(entry.modified)))"
+            alert.addButton(withTitle: "关闭"); alert.runModal(); return
+        }
         guard let value=askText("属性与权限",message:text,initial:""), !value.isEmpty else{return}
         guard value.count==3, value.allSatisfy({"01234567".contains($0)}), let mode=UInt32(value,radix:8), !entry.isLink else {error="请输入三位八进制权限；符号链接不支持修改。";return}
+        guard !sessionReadOnly else { error="当前连接为只读，不能修改权限。"; return }
+        if ServerSafety.sensitive(entry.path), mode & 0o077 != 0 {
+            let alert = NSAlert(); alert.alertStyle = .warning
+            alert.messageText = "允许其他账号访问敏感文件？"
+            alert.informativeText = "\(entry.path)\n该名称可能对应密钥或凭据。权限 \(value) 会向组或其他用户开放访问；请确认这是有意设置。"
+            alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "修改权限")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
         enqueue("chmod",path:entry.path,title:"权限 · \(entry.name)",permissions:mode)
     }
     func askText(_ title:String,message:String,initial:String) -> String? {

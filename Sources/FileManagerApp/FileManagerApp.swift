@@ -33,7 +33,7 @@ import AppKit
                 Button("编辑服务器",action:model.editSite).disabled(model.selectedSite == nil)
             }
             CommandMenu("文件操作") {
-                Button("上传…",action:model.uploadPanel).keyboardShortcut("u",modifiers:[.command,.shift]).disabled(!model.canQueueTransfer)
+                Button("上传…",action:model.uploadPanel).keyboardShortcut("u",modifiers:[.command,.shift]).disabled(!model.canUpload)
                 Button("下载…",action:model.downloadSelection).keyboardShortcut("d",modifiers:[.command,.shift]).disabled(!model.canQueueTransfer || model.selection.isEmpty)
                 Divider()
                 Button("新建文件夹…") {model.createItem(directory:true)}.keyboardShortcut("n",modifiers:[.command,.shift]).disabled(!model.canOperate)
@@ -41,7 +41,7 @@ import AppKit
                 Button("重命名…",action:model.renameSelection).disabled(!model.canOperate || model.selection.count != 1)
                 Button("复制到…") {model.relocateSelection(copy:true)}.disabled(!model.canOperate || model.selection.isEmpty)
                 Button("移动到…") {model.relocateSelection(copy:false)}.disabled(!model.canOperate || model.selection.isEmpty)
-                Button("属性与权限…",action:model.attributes).keyboardShortcut("i").disabled(!model.canOperate || model.selection.count != 1)
+                Button("属性与权限…",action:model.attributes).keyboardShortcut("i").disabled(!model.canInspect || model.selection.count != 1)
                 Divider()
                 Button("永久删除…",action:model.deleteSelection).keyboardShortcut(.delete,modifiers:[.command]).disabled(!model.canOperate || model.selection.isEmpty)
             }
@@ -51,6 +51,9 @@ import AppKit
                 Button("进入所选目录") { if let entry=model.selectedEntry {model.open(entry)} }
                     .keyboardShortcut(.downArrow).disabled(model.selectedEntry?.isDirectory != true || model.busy)
                 Button("前往目录…") {model.showPathSheet=true}.keyboardShortcut("g",modifiers:[.command,.shift]).disabled(!model.connected || model.busy)
+                Button("快速前往…") {model.showPathSheet=true}.keyboardShortcut("k").disabled(!model.connected || model.busy)
+                Button("复制绝对路径", action:model.copyPaths).keyboardShortcut("c", modifiers:[.command,.option]).disabled(!model.connected)
+                Button("固定 / 取消固定当前目录") {model.togglePin(model.currentPath)}.disabled(!model.connected)
                 Toggle("显示隐藏文件",isOn:$model.showHidden).keyboardShortcut(".",modifiers:[.command,.shift])
             }
             CommandGroup(after:.toolbar) {

@@ -25,6 +25,7 @@ import (
 )
 
 type site struct {
+	ReadOnly    bool   `json:"readOnly"`
 	Host        string `json:"host"`
 	User        string `json:"user"`
 	Port        *int   `json:"port"`
@@ -121,6 +122,7 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 func (b *tailBuffer) text() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.data) }
 
 type session struct {
+	readOnly     bool
 	diskTimedOut bool
 	client       *sftp.Client
 	cmd          *exec.Cmd
@@ -392,6 +394,7 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 					result.Error = err.Error()
 					break
 				}
+				current.readOnly = r.Site.ReadOnly
 				done := make(chan struct{})
 				disconnected = done
 				go func(c *sftp.Client) { _ = c.Wait(); close(done) }(current.client)
@@ -426,6 +429,11 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 			case "upload", "download", "copy", "move", "delete", "mkdir", "create", "chmod", "cleanup":
 				if current == nil {
 					result.Error = "尚未连接服务器"
+					break
+				}
+				if current.readOnly && r.Method != "download" {
+					result.Code = "read_only"
+					result.Error = "当前连接为只读，不能修改服务器文件。"
 					break
 				}
 				finished := make(chan struct{})

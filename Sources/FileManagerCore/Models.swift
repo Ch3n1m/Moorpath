@@ -8,11 +8,19 @@ public struct Site: Codable, Identifiable, Equatable, Sendable {
     public var port: Int?
     public var identity: String
     public var initialPath: String
+    public var workspace: ServerWorkspace?
+    public var readOnly: Bool?
 
     public init(id: UUID = UUID(), name: String = "", host: String = "", user: String = "",
                 port: Int? = nil, identity: String = "", initialPath: String = ".") {
         self.id = id; self.name = name; self.host = host; self.user = user
         self.port = port; self.identity = identity; self.initialPath = initialPath
+    }
+
+    /// Navigation preferences must not invalidate task recovery identity.
+    public func sameConnection(as other: Site?) -> Bool {
+        guard let other else { return false }
+        return id == other.id && host == other.host && user == other.user && port == other.port && identity == other.identity
     }
 
     public var displayName: String { name.isEmpty ? host : name }
@@ -47,6 +55,7 @@ public struct Site: Codable, Identifiable, Equatable, Sendable {
         }
         if s.initialPath.isEmpty { s.initialPath = "." }
         guard !s.initialPath.contains("\0") else { throw ValidationError.invalidPath }
+        s.workspace = s.workspace?.sanitized()
         return s
     }
 }
