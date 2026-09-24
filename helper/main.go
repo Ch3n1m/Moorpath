@@ -52,20 +52,22 @@ type entry struct {
 	Kind     string `json:"kind"`
 }
 type response struct {
-	ID        string  `json:"id"`
-	OK        bool    `json:"ok"`
-	Path      string  `json:"path,omitempty"`
-	Entries   []entry `json:"entries,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	Code      string  `json:"code,omitempty"`
-	Truncated bool    `json:"truncated,omitempty"`
-	Event     string  `json:"event,omitempty"`
-	Done      int64   `json:"done,omitempty"`
-	Total     int64   `json:"total,omitempty"`
-	Status    string  `json:"status,omitempty"`
-	Succeeded int     `json:"succeeded,omitempty"`
-	Failed    int     `json:"failed,omitempty"`
-	Skipped   int     `json:"skipped,omitempty"`
+	Disk       *diskUsage `json:"disk,omitempty"`
+	DiskStatus string     `json:"diskStatus,omitempty"`
+	ID         string     `json:"id"`
+	OK         bool       `json:"ok"`
+	Path       string     `json:"path,omitempty"`
+	Entries    []entry    `json:"entries,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	Code       string     `json:"code,omitempty"`
+	Truncated  bool       `json:"truncated,omitempty"`
+	Event      string     `json:"event,omitempty"`
+	Done       int64      `json:"done,omitempty"`
+	Total      int64      `json:"total,omitempty"`
+	Status     string     `json:"status,omitempty"`
+	Succeeded  int        `json:"succeeded,omitempty"`
+	Failed     int        `json:"failed,omitempty"`
+	Skipped    int        `json:"skipped,omitempty"`
 }
 
 var hostPattern = regexp.MustCompile(`^[A-Za-z0-9._:%-]+$`)
@@ -119,12 +121,13 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 func (b *tailBuffer) text() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.data) }
 
 type session struct {
-	client *sftp.Client
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
-	wait   chan error
-	stderr *tailBuffer
-	once   sync.Once
+	diskTimedOut bool
+	client       *sftp.Client
+	cmd          *exec.Cmd
+	cancel       context.CancelFunc
+	wait         chan error
+	stderr       *tailBuffer
+	once         sync.Once
 }
 
 func (s *session) close() {
@@ -446,6 +449,9 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 			default:
 				result.Code = "unsupported"
 				result.Error = "不支持此文件操作。"
+			}
+			if result.OK && (r.Method == "connect" || r.Method == "list") {
+				result.Disk, result.DiskStatus = current.readDiskUsage(ctx, result.Path, 2*time.Second)
 			}
 			cancelMu.Lock()
 			if stop := cancels[r.ID]; stop != nil {

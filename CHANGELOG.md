@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add a compact used/total capacity bar for the current remote directory's filesystem, with account-available space in its tooltip and accessible description. Refresh on connection, directory listing and post-task refresh; unsupported, invalid or timed-out capacity queries degrade without blocking file operations.
+- Document native UI constraints in DESIGN.md and record naming/product research without changing the application name.
+
 ## 1.0.0 — 2026-09-20
 
 First versioned desktop distribution, with a local unnotarized Universal DMG.

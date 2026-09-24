@@ -3,6 +3,9 @@
 *.xcuserstate
 *.swp
 DerivedData/
+.idea/
+.vscode/
+xcuserdata/
 
 # Swift Package Manager / local build output
 .build/
@@ -23,9 +26,15 @@ coverage.out
 .env
 .env.*
 !.env.example
+.envrc
 *.pem
 *.key
+*.p12
+*.pfx
 *.log
+sites.json
+jobs.json
+FileManager/Tasks/
 
 # Release artifacts
 dist/

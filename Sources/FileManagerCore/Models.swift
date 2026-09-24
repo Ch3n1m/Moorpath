@@ -100,6 +100,8 @@ public struct HelperRequest: Codable {
 }
 
 public struct HelperResponse: Decodable, Sendable {
+    public let disk: DiskUsage?
+    public let diskStatus: String?
     public let id: String
     public let ok: Bool
     public let path: String?

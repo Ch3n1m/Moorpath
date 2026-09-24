@@ -80,7 +80,7 @@ struct MainView: View {
         HStack(alignment:.center,spacing:12) {
             VStack(alignment:.leading,spacing:5) {
                 HStack(spacing:10) {
-                    Text(model.selectedSite?.displayName ?? "远程文件").font(.system(size:24,weight:.semibold))
+                    Text(model.selectedSite?.displayName ?? "远程文件").font(.system(size:24,weight:.semibold)).lineLimit(1).truncationMode(.middle)
                     if model.connected {
                         Label(model.demo ? "演示" : "已连接",systemImage:"circle.fill")
                             .font(.caption).foregroundStyle(Palette.accent)
@@ -90,9 +90,10 @@ struct MainView: View {
                     }
                 }
                 Text(model.selectedSite?.destination ?? "安全连接你的服务器")
-                    .font(.system(size:13)).foregroundStyle(Palette.secondary).textSelection(.enabled)
+                    .font(.system(size:13)).foregroundStyle(Palette.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             }
             Spacer()
+            if model.connected { diskCapacity }
             if model.selectedSite != nil {
                 Button { model.connected || model.busy ? model.confirmDisconnect() : model.connect() } label: {
                     Label(model.connected ? "断开" : model.busy ? "取消" : "连接",
@@ -104,6 +105,32 @@ struct MainView: View {
                 } label: {Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).frame(width:22)
             }
         }.padding(.horizontal,24).padding(.top,20).padding(.bottom,18).background(Palette.toolbar)
+    }
+
+    private var diskCapacity: some View {
+        let usage = model.diskUsage
+        let color: Color = usage?.level == 2 ? .red : usage?.level == 1 ? .orange : Palette.accent
+        let reason: String = switch model.diskStatus {
+        case "unsupported": "服务器未提供磁盘容量查询"
+        case "timeout": "容量查询超时，重连后重试"
+        default: "暂时无法读取磁盘容量"
+        }
+        let description = usage?.detail ?? reason
+        return VStack(alignment:.trailing,spacing:7) {
+            GeometryReader { geometry in
+                ZStack(alignment:.leading) {
+                    Capsule().fill(Palette.line)
+                    Capsule().fill(color).frame(width:geometry.size.width * (usage?.fraction ?? 0))
+                }
+            }.frame(height:4).accessibilityHidden(true)
+            Text(usage?.label ?? "— / —")
+                .font(.system(size:11)).monospacedDigit().foregroundStyle(Palette.secondary)
+                .lineLimit(1)
+        }.frame(width:150).padding(.trailing,8)
+            .help("当前目录所在磁盘 · " + model.currentPath + "\n" + description + "\n容量为最近快照；刷新目录或任务结束后更新。")
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel("当前目录所在磁盘容量")
+            .accessibilityValue(description)
     }
 
     private var navigation: some View {

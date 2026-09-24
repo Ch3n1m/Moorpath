@@ -320,6 +320,16 @@ func exerciseWireCancellation(t *testing.T, sess *session, dir string) {
 	if e := decoder.Decode(&result); e != nil || !result.OK {
 		t.Fatalf("connect: %+v %v", result, e)
 	}
+	if result.DiskStatus != "available" || result.Disk == nil || result.Disk.Total <= 0 {
+		t.Fatalf("connect capacity: %+v", result)
+	}
+	if e := encoder.Encode(request{ID: "list-disk", Method: "list", Path: dir}); e != nil {
+		t.Fatal(e)
+	}
+	result = response{}
+	if e := decoder.Decode(&result); e != nil || !result.OK || result.Disk == nil || result.Path != dir {
+		t.Fatalf("list capacity: %+v %v", result, e)
+	}
 	source := filepath.Join(dir, "wire-source")
 	target := filepath.Join(dir, "wire-target")
 	writeTest(t, source, bytes.Repeat([]byte("x"), 4*1024*1024))

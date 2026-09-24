@@ -13,6 +13,8 @@ import FileManagerCore
     @Published var entries: [RemoteEntry] = [] { didSet { cachedVisibleEntries = nil } }
     @Published var selection = Set<String>()
     @Published var currentPath = ""
+    @Published var diskUsage: DiskUsage?
+    @Published var diskStatus = "unavailable"
     @Published var filter = "" { didSet { cachedVisibleEntries = nil } }
     @Published var showHidden = false { didSet { cachedVisibleEntries = nil } }
     @Published var busy = false
@@ -64,6 +66,7 @@ import FileManagerCore
                 self.jobs[i].detail = "连接中断；请核对已提交项目后重试。"
                 try? self.reportHandles.removeValue(forKey:self.jobs[i].id)?.close()
             }
+            self.diskUsage = nil; self.diskStatus = "unavailable"
             self.connected = false; self.busy = false; self.entries = []; self.selection = []
             self.error = "服务器连接已中断，请重新连接。"
             _ = self.persistJobs()
@@ -157,6 +160,7 @@ import FileManagerCore
         _ = persistJobs()
         operation = UUID(); bridge.stop()
         busy = false; connected = false; entries = []; selection = []; currentPath = ""
+        diskUsage = nil; diskStatus = "unavailable"
         backHistory = []; forwardHistory = []; notice = nil; error = nil
     }
     func enqueue(_ method: String, path: String, destination: String? = nil, title: String,
@@ -213,12 +217,14 @@ import FileManagerCore
                 jobs[i].state = result.status ?? "failed"
                 jobs[i].detail = "完成 \(result.succeeded ?? 0) · 跳过 \(result.skipped ?? 0) · 失败 \(result.failed ?? 0)"
                 if result.status == "uncertain" { jobs[i].detail += " · 连接中断，提交结果须核对" }
+                diskUsage = nil; diskStatus = "unavailable"
                 // Refresh only after the job, so queued directory reads cannot block cancellation.
                 if connected, let listing = try? await bridge.request(HelperRequest(method:"list",path:currentPath)) {
                     guard token == operation else { return }; apply(listing)
                 }
             } catch {
                 guard token == operation, let i = jobs.firstIndex(where: { $0.id == request.id }) else { return }
+                diskUsage = nil; diskStatus = "unavailable"
                 jobs[i].state = "uncertain"; jobs[i].detail = "操作未确认，请检查目标。" + error.localizedDescription
                 self.error = jobs[i].detail
             }
@@ -313,12 +319,20 @@ import FileManagerCore
         disconnect()
     }
     private func apply(_ response: HelperResponse) {
+        diskUsage = response.disk.flatMap { $0.isValid ? $0 : nil }
+        diskStatus = response.diskStatus ?? "unavailable"
         currentPath = response.path ?? "."; entries = response.entries ?? []; selection = []
         if response.truncated == true { notice = "部分项目未显示：超过 10,000 项或文件名不是有效 UTF-8。筛选仅针对已加载结果。" }
     }
     private func loadDemo() {
         sites = [Site(name:"Production",host:"web-01.example.com",user:"deploy"),
                  Site(name:"Staging",host:"staging.example.com"), Site(name:"Backup",host:"backup.example.com")]
+        diskUsage = DiskUsage(total:25_000_000_000, used:18_000_000_000, available:7_000_000_000)
+        diskStatus = "available"
+        // Explicit demo-only fixtures for capacity states and narrow-window QA.
+        if CommandLine.arguments.contains("--demo-disk-unavailable") { diskUsage = nil; diskStatus = "unsupported" }
+        if CommandLine.arguments.contains("--demo-disk-full") { diskUsage = DiskUsage(total:25_000_000_000,used:25_000_000_000,available:0) }
+        if CommandLine.arguments.contains("--demo-long-name") { sites[0].name = "Production · Asia Shanghai · Application Server" }
         selectedSiteID = sites[0].id; currentPath = "/var/www/website"; connected = true
         let names = ["assets","config","logs","public","index.html","nginx.conf","package.json","README.md"]
         entries = names.enumerated().map { index,name in
