@@ -12,9 +12,9 @@ macOS 14 或更新版本 · Universal（Apple Silicon / Intel）
 
 </div>
 
-![Moorpath 文件浏览与传输界面，浅色外观](design/implemented/disk-capacity/light.png)
+![Moorpath 文件浏览与传输界面，浅色外观](docs/images/moorpath-light.png)
 
-<sub>应用演示界面，使用示例数据。截图来自更名前的 FileManager，当前版本名称为 Moorpath · 泊径。</sub>
+<sub>Moorpath 1.1 演示界面，使用示例数据。</sub>
 
 ## 为日常服务器管理而做
 
@@ -30,7 +30,7 @@ macOS 14 或更新版本 · Universal（Apple Silicon / Intel）
 <details>
 <summary>查看深色界面</summary>
 
-![FileManager 更名前的深色界面示例](design/implemented/release/dark.png)
+![Moorpath 文件浏览与传输界面，深色外观](docs/images/moorpath-dark.png)
 
 </details>
 
@@ -54,4 +54,4 @@ macOS 14 或更新版本 · Universal（Apple Silicon / Intel）
 
 遇到问题或有功能建议，欢迎在 [GitHub Issues](https://github.com/Ch3n1m/Moorpath/issues) 中反馈；请避免分享密码、私钥或服务器敏感信息。
 
-想从源码构建或了解实现与使用边界，请查看[技术说明](docs/TECHNICAL.zh-CN.md)、[更新记录](CHANGELOG.md)和[发布说明](docs/RELEASING.md)。第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+想从源码构建或了解实现与使用边界，请查看[技术说明](docs/TECHNICAL.zh-CN.md)、[更新记录](CHANGELOG.md)和[发布说明](docs/RELEASING.md)。Moorpath 使用 [MIT 许可证](LICENSE)；第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

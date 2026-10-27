@@ -36,7 +36,7 @@ lipo -create "${APP_PARTS[@]}" -output "$APP/Contents/MacOS/FileManager"
 lipo -create "${ASKPASS_PARTS[@]}" -output "$APP/Contents/Helpers/FileManagerAskpass"
 lipo -create "${HELPER_PARTS[@]}" -output "$APP/Contents/Helpers/filemanager-helper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$APP/Contents/Resources/"; fi
 if [ -d "$APP/Contents/Resources/Licenses" ]; then chmod -R u+w "$APP/Contents/Resources/Licenses"; fi
 cp -R Resources/Licenses "$APP/Contents/Resources/"
