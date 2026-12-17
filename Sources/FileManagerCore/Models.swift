@@ -73,23 +73,86 @@ public enum ValidationError: LocalizedError {
     }
 }
 
+public enum EntryKind: String, Codable, Equatable, Sendable {
+    case directory, file, symlink, special
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = EntryKind(rawValue: raw) ?? .special
+    }
+}
+
+public enum ConflictPolicy: String, Codable, CaseIterable, Equatable, Sendable {
+    case keepBoth, skip, replace, error
+
+    public var label: String {
+        switch self {
+        case .keepBoth: return "保留两者"
+        case .skip: return "跳过"
+        case .replace: return "替换文件、合并目录"
+        case .error: return "拒绝覆盖"
+        }
+    }
+}
+
+public enum FilePermissions {
+    public static func parseOctal(_ input: String) -> (mode: UInt32, normalized: String)? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = (trimmed.count == 4 && trimmed.hasPrefix("0")) ? String(trimmed.dropFirst()) : trimmed
+        guard normalized.count == 3,
+              normalized.allSatisfy({ "01234567".contains($0) }),
+              let mode = UInt32(normalized, radix: 8) else {
+            return nil
+        }
+        return (mode, normalized)
+    }
+}
+
+public enum EntryList {
+    public static func visible(
+        entries: [RemoteEntry],
+        showHidden: Bool,
+        filter: String,
+        sortOrder: [KeyPathComparator<RemoteEntry>]
+    ) -> [RemoteEntry] {
+        let sorted = entries
+            .filter { (showHidden || !$0.name.hasPrefix(".")) && (filter.isEmpty || $0.name.localizedStandardContains(filter)) }
+            .sorted(using: sortOrder)
+        var directories: [RemoteEntry] = []
+        var others: [RemoteEntry] = []
+        directories.reserveCapacity(sorted.count)
+        others.reserveCapacity(sorted.count)
+        for entry in sorted {
+            if entry.isDirectory { directories.append(entry) }
+            else { others.append(entry) }
+        }
+        return directories + others
+    }
+
+    public static func prunedSelection(_ selection: Set<String>, visibleEntries: [RemoteEntry]) -> Set<String> {
+        let visibleIDs = Set(visibleEntries.map(\.id))
+        return selection.intersection(visibleIDs)
+    }
+}
+
 public struct RemoteEntry: Codable, Identifiable, Equatable, Sendable {
     public let name: String
     public let path: String
     public let size: Int64
     public let modified: Int64
     public let mode: String
-    public let kind: String
+    public let kind: EntryKind
     public let target: String?
     public var id: String { path }
-    public var isDirectory: Bool { kind == "directory" }
-    public var isLink: Bool { kind == "symlink" }
+    public var isDirectory: Bool { kind == .directory }
+    public var isLink: Bool { kind == .symlink }
     public var kindLabel: String {
         switch kind {
-        case "directory": return "目录"
-        case "file": return "文件"
-        case "symlink": return "符号链接"
-        default: return "特殊文件"
+        case .directory: return "目录"
+        case .file: return "文件"
+        case .symlink: return "符号链接"
+        case .special: return "特殊文件"
         }
     }
     public var octalMode: String? {
@@ -117,7 +180,7 @@ public struct RemoteEntry: Codable, Identifiable, Equatable, Sendable {
         if isLink { return "link" }
         return "doc"
     }
-    public init(name: String, path: String, size: Int64, modified: Int64, mode: String, kind: String, target: String? = nil) {
+    public init(name: String, path: String, size: Int64, modified: Int64, mode: String, kind: EntryKind, target: String? = nil) {
         self.name = name; self.path = path; self.size = size; self.modified = modified; self.mode = mode; self.kind = kind; self.target = target
     }
 }
@@ -139,7 +202,7 @@ public struct HelperRequest: Codable {
 
 public struct HelperResponse: Decodable, Sendable {
     public let disk: DiskUsage?
-    public let diskStatus: String?
+    public let diskStatus: DiskStatus?
     public let id: String
     public let ok: Bool
     public let path: String?

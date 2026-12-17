@@ -4,8 +4,8 @@ import FileManagerCore
 
 @MainActor final class AppModel: ObservableObject {
     @Published var jobs: [FileJob] = []
-    @Published var conflictPolicy = "keepBoth"
-    var activeJob: FileJob? { jobs.first { $0.state == "running" || $0.state == "cancelling" } }
+    @Published var conflictPolicy: ConflictPolicy = .keepBoth
+    var activeJob: FileJob? { jobs.first { $0.state.isActive } }
     @Published private(set) var sessionReadOnly = false
     var canInspect: Bool { connected && !busy && !demo }
     var canOperate: Bool { canInspect && !sessionReadOnly }
@@ -18,7 +18,7 @@ import FileManagerCore
     @Published var selection = Set<String>()
     @Published var currentPath = ""
     @Published var diskUsage: DiskUsage?
-    @Published var diskStatus = "unavailable"
+    @Published var diskStatus: DiskStatus = .unavailable
     @Published var filter = "" {
         didSet {
             cachedVisibleEntries = nil
@@ -63,10 +63,9 @@ import FileManagerCore
     var selectedEntry: RemoteEntry? { visibleEntries.first { selection.contains($0.id) } }
     var visibleEntries: [RemoteEntry] {
         if let cachedVisibleEntries { return cachedVisibleEntries }
-        let sorted = entries.filter { (showHidden || !$0.name.hasPrefix(".")) && (filter.isEmpty || $0.name.localizedStandardContains(filter)) }
-            .sorted(using: sortOrder)
-        let result = sorted.filter(\.isDirectory) + sorted.filter { !$0.isDirectory }
-        cachedVisibleEntries = result; return result
+        let result = EntryList.visible(entries: entries, showHidden: showHidden, filter: filter, sortOrder: sortOrder)
+        cachedVisibleEntries = result
+        return result
     }
 
     init(store: SiteStore = .standard, demo: Bool = false) {
@@ -77,17 +76,17 @@ import FileManagerCore
         do {
             jobs = try jobStore.load()
             refreshStagingStates()
-            if jobs.contains(where: { $0.state == "uncertain" }) { notice = "已恢复上次中断的任务；请连接对应服务器并检查目标目录或清理临时文件。" }
+            if jobs.contains(where: { $0.state == .uncertain }) { notice = "已恢复上次中断的任务；请连接对应服务器并检查目标目录或清理临时文件。" }
         } catch { recoveryUnavailable = true; self.error = "任务记录无法读取，已暂停传输写入：" + error.localizedDescription }
         bridge.onEvent = { [weak self] response in self?.receiveEvent(response) }
         bridge.onUnexpectedExit = { [weak self] stderrTail in
             guard let self, self.connected else { return }
-            for i in self.jobs.indices where ["queued", "running", "cancelling"].contains(self.jobs[i].state) {
-                self.jobs[i].state = self.jobs[i].state == "queued" ? "cancelled" : "uncertain"
+            for i in self.jobs.indices where self.jobs[i].state.isPending {
+                self.jobs[i].state = self.jobs[i].state == .queued ? .cancelled : .uncertain
                 self.jobs[i].detail = "连接中断，已传完的文件会保留，请检查目标目录。"
                 try? self.reportHandles.removeValue(forKey:self.jobs[i].id)?.close()
             }
-            self.diskUsage = nil; self.diskStatus = "unavailable"
+            self.diskUsage = nil; self.diskStatus = .unavailable
             self.connected = false; self.isConnecting = false; self.isListing = false; self.isQuickOperating = false
             self.entries = []; self.selection = []
             self.error = "服务器连接已中断，请重新连接。"
@@ -98,10 +97,14 @@ import FileManagerCore
     }
 
     private func pruneSelection() {
-        let visibleIDs = Set(visibleEntries.map(\.id))
-        if !selection.isSubset(of: visibleIDs) {
-            selection = selection.intersection(visibleIDs)
+        let pruned = EntryList.prunedSelection(selection, visibleEntries: visibleEntries)
+        if pruned != selection {
+            selection = pruned
         }
+    }
+
+    func setDemoReadOnly(_ value: Bool) {
+        if demo { sessionReadOnly = value }
     }
 
     func revealSupportFolder() {
@@ -297,8 +300,8 @@ import FileManagerCore
         }
     }
     func disconnect() {
-        for i in jobs.indices where ["running", "cancelling", "queued"].contains(jobs[i].state) {
-            jobs[i].state = jobs[i].state == "queued" ? "cancelled" : "uncertain"
+        for i in jobs.indices where jobs[i].state.isPending {
+            jobs[i].state = jobs[i].state == .queued ? .cancelled : .uncertain
             jobs[i].detail = "连接已断开，已传完的文件会保留，请检查目标目录。"
         }
         for handle in reportHandles.values { try? handle.close() }; reportHandles.removeAll()
@@ -308,23 +311,23 @@ import FileManagerCore
         isConnecting = false; isListing = false; isQuickOperating = false
         connected = false; entries = []; selection = []; currentPath = ""
         sessionReadOnly = false
-        diskUsage = nil; diskStatus = "unavailable"
+        diskUsage = nil; diskStatus = .unavailable
         backHistory = []; forwardHistory = []; notice = nil; error = nil; errorDiagnostic = nil
     }
     func enqueue(_ method: String, path: String, destination: String? = nil, title: String,
-                 policy: String? = nil, permissions: UInt32? = nil, start: Bool = true) {
+                 policy: ConflictPolicy? = nil, permissions: UInt32? = nil, start: Bool = true) {
         guard connected, !demo, !recoveryUnavailable else { return }
         guard ServerSafety.allows(method, readOnly: sessionReadOnly) else {
             error = "当前为只读连接，请修改服务器设置并重连后再操作。"; return
         }
         guard jobs.count < 500 else { error="任务列表已满 500 条，请先清除已结束的任务。"; return }
-        guard jobs.filter({ ["queued", "running", "cancelling"].contains($0.state) }).count < 100 else {
+        guard jobs.filter({ $0.state.isPending }).count < 100 else {
             error = "队列最多容纳 100 个任务，请等待部分完成后再添加。"; return
         }
         var request = HelperRequest(method:method,path:path)
         request.site = selectedSite
         request.site?.workspace = nil
-        request.destination = destination; request.policy = policy ?? conflictPolicy; request.permissions = permissions
+        request.destination = destination; request.policy = (policy ?? conflictPolicy).rawValue; request.permissions = permissions
         var job = FileJob(request:request,siteID:selectedSiteID,title:title)
         do {
             let directory = try jobStore.folder(for:request.id)
@@ -362,22 +365,23 @@ import FileManagerCore
     }
     func startNextJob() {
         guard connected, !isConnecting, !recoveryUnavailable, activeJob == nil,
-              let index = jobs.firstIndex(where: { $0.state == "queued" && $0.siteID == selectedSiteID }) else { return }
+              let index = jobs.firstIndex(where: { $0.state == .queued && $0.siteID == selectedSiteID }) else { return }
         let request = jobs[index].request, token = operation
         guard ServerSafety.allows(request.method, readOnly: sessionReadOnly) else {
             cancelJob(request.id); startNextJob(); return
         }
-        jobs[index].state = "running"
-        guard persistJobs() else { jobs[index].state = "cancelled"; return }
+        jobs[index].state = .running
+        guard persistJobs() else { jobs[index].state = .cancelled; return }
         error = nil
         Task {
             do {
                 let result = try await bridge.request(request)
                 guard token == operation, let i = jobs.firstIndex(where: { $0.id == request.id }) else { return }
-                jobs[i].state = result.status ?? "failed"
+                let resolvedState = result.status.flatMap(JobState.init(rawValue:)) ?? .failed
+                jobs[i].state = resolvedState
                 jobs[i].detail = "完成 \(result.succeeded ?? 0) · 跳过 \(result.skipped ?? 0) · 失败 \(result.failed ?? 0)"
-                if result.status == "uncertain" { jobs[i].detail += " · 连接中断，请核对目标目录" }
-                diskUsage = nil; diskStatus = "unavailable"
+                if resolvedState == .uncertain { jobs[i].detail += " · 连接中断，请核对目标目录" }
+                diskUsage = nil; diskStatus = .unavailable
                 if connected, !isListing, !isConnecting,
                    let listing = try? await bridge.request(HelperRequest(method:"list",path:currentPath)) {
                     guard token == operation else { return }
@@ -387,8 +391,8 @@ import FileManagerCore
                 }
             } catch {
                 guard token == operation, let i = jobs.firstIndex(where: { $0.id == request.id }) else { return }
-                diskUsage = nil; diskStatus = "unavailable"
-                jobs[i].state = "uncertain"; jobs[i].detail = "传输未确认，请检查目标目录。" + error.localizedDescription
+                diskUsage = nil; diskStatus = .unavailable
+                jobs[i].state = .uncertain; jobs[i].detail = "传输未确认，请检查目标目录。" + error.localizedDescription
                 self.error = jobs[i].detail
             }
             guard token == operation else { return }
@@ -401,9 +405,9 @@ import FileManagerCore
     func cancelJob(_ id: String) {
         guard !demo else { return }
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        if jobs[i].state == "queued" { jobs[i].state = "cancelled"; jobs[i].detail = "尚未开始"; try? reportHandles.removeValue(forKey:id)?.close(); _ = persistJobs(); return }
-        guard jobs[i].state == "running" else { return }
-        jobs[i].state = "cancelling"; jobs[i].detail = "正在停止（已完成的文件会保留）"
+        if jobs[i].state == .queued { jobs[i].state = .cancelled; jobs[i].detail = "尚未开始"; try? reportHandles.removeValue(forKey:id)?.close(); _ = persistJobs(); return }
+        guard jobs[i].state == .running else { return }
+        jobs[i].state = .cancelling; jobs[i].detail = "正在停止（已完成的文件会保留）"
         _ = persistJobs()
         var request = HelperRequest(method:"cancel"); request.target = id
         Task { _ = try? await bridge.request(request) }
@@ -418,8 +422,9 @@ import FileManagerCore
         let cancelBtn = alert.addButton(withTitle:"取消"); cancelBtn.keyEquivalent = "\u{1b}"
         alert.addButton(withTitle:"重新执行")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
+        let policy = job.request.policy.flatMap(ConflictPolicy.init(rawValue:))
         enqueue(job.request.method,path:job.request.path ?? "",destination:job.request.destination,
-                title:job.title,policy:job.request.policy,permissions:job.request.permissions)
+                title:job.title,policy:policy,permissions:job.request.permissions)
     }
     func showJobDetails(_ id: String) {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
@@ -440,7 +445,7 @@ import FileManagerCore
         }
     }
     func clearFinishedJobs() {
-        let finished = jobs.filter { !["queued", "running", "cancelling"].contains($0.state) && !hasStaging($0.id) }
+        let finished = jobs.filter { !$0.state.isPending && !hasStaging($0.id) }
         for job in finished {
             try? reportHandles.removeValue(forKey:job.id)?.close()
             if let url = job.reportURL { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
@@ -526,33 +531,9 @@ import FileManagerCore
     }
     private func apply(_ response: HelperResponse) {
         diskUsage = response.disk.flatMap { $0.isValid ? $0 : nil }
-        diskStatus = response.diskStatus ?? "unavailable"
+        diskStatus = response.diskStatus ?? .unavailable
         currentPath = response.path ?? "."; entries = response.entries ?? []; selection = []
         if workspace.recent.first != currentPath { updateWorkspace { $0.visit(currentPath) } }
         if response.truncated == true { notice = "部分项目未显示：超过 10,000 项或文件名不是有效 UTF-8。筛选仅针对已加载结果。" }
-    }
-    private func loadDemo() {
-        sites = [Site(name:"Production",host:"web-01.example.com",user:"deploy"),
-                 Site(name:"Staging",host:"staging.example.com"), Site(name:"Backup",host:"backup.example.com")]
-        diskUsage = DiskUsage(total:25_000_000_000, used:18_000_000_000, available:7_000_000_000)
-        diskStatus = "available"
-        // Explicit demo-only fixtures for capacity states and narrow-window QA.
-        if CommandLine.arguments.contains("--demo-disk-unavailable") { diskUsage = nil; diskStatus = "unsupported" }
-        if CommandLine.arguments.contains("--demo-disk-full") { diskUsage = DiskUsage(total:25_000_000_000,used:25_000_000_000,available:0) }
-        if CommandLine.arguments.contains("--demo-long-name") { sites[0].name = "Production · Asia Shanghai · Application Server" }
-        selectedSiteID = sites[0].id; currentPath = "/var/www/website"; connected = true
-        sites[0].workspace = ServerWorkspace(pinned: ["/var/www/website", "/var/log"], recent: ["/var/www/website", "/etc/nginx"])
-        let names = ["assets","config","logs","public","index.html","nginx.conf",".env.production","server.key"]
-        entries = names.enumerated().map { index,name in
-            RemoteEntry(name:name,path:currentPath+"/"+name,size:index<4 ? 0 : Int64((12-index)*1024),
-                modified:1_789_776_120,mode:index<4 ? "drwxr-xr-x" : "-rw-r--r--",kind:index<4 ? "directory" : "file")
-        }
-        if CommandLine.arguments.contains("--demo-read-only") { sessionReadOnly = true }
-        if CommandLine.arguments.contains("--demo-paths") { showPathSheet = true }
-        if CommandLine.arguments.contains("--demo-disconnected") { connected = false; entries = []; currentPath = "" }
-        selection = [currentPath+"/index.html"]
-        jobs = [FileJob(request:HelperRequest(method:"upload"),siteID:selectedSiteID,title:"上传 · release.zip",state:"running",detail:"release.zip · 124 MB / 200 MB",done:124_000_000,total:200_000_000),
-                FileJob(request:HelperRequest(method:"download"),siteID:selectedSiteID,title:"下载 · access.log",state:"completed",detail:"完成 1 · 跳过 0 · 失败 0")]
-
     }
 }

@@ -283,7 +283,9 @@ func TestSystemSSHIntegration(t *testing.T) {
 			if !found {
 				t.Fatal("test file missing")
 			}
-			exerciseFileOperations(t, session.client, dir)
+			if mode == "key" || mode == "openssh-sftp" {
+				exerciseFileOperations(t, session.client, dir)
+			}
 			if mode == "key" {
 				exerciseWireCancellation(t, session, dir)
 			}

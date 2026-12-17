@@ -1,5 +1,22 @@
 import Foundation
 
+public enum DiskStatus: String, Decodable, Equatable, Sendable {
+    case available, unsupported, timeout, unavailable, invalid
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = DiskStatus(rawValue: raw) ?? .unavailable
+    }
+
+    public var unavailableReason: String {
+        switch self {
+        case .unsupported: return "服务器未提供磁盘容量查询"
+        case .timeout: return "容量查询超时，重连后重试"
+        case .available, .unavailable, .invalid: return "暂时无法读取磁盘容量"
+        }
+    }
+}
+
 public struct DiskUsage: Decodable, Sendable {
     public let total: Int64
     public let used: Int64

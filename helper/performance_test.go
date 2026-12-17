@@ -68,5 +68,8 @@ func TestReleaseScale(t *testing.T) {
 	if e != nil || !truncated || len(entries) != 10000 {
 		t.Fatalf("listing boundary %d %v %v", len(entries), truncated, e)
 	}
+	if entries[0].Name != "item-00000" || entries[9999].Name != "item-09999" {
+		t.Fatalf("expected deterministic pre-truncation order, got first=%q last=%q", entries[0].Name, entries[9999].Name)
+	}
 	t.Logf("128 MiB upload + download: %s; throughput %.1f MiB/s; live Go heap before=%d after=%d bytes; 12,000-entry listing capped at %d in %s", elapsed, 256/elapsed.Seconds(), before.HeapAlloc, after.HeapAlloc, len(entries), listElapsed)
 }

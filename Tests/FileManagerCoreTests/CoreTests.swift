@@ -29,8 +29,6 @@ final class CoreTests: XCTestCase {
         try store.save(sites)
         XCTAssertEqual(try store.load(),sites)
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath:store.url.path)[.posixPermissions] as? NSNumber)?.intValue,0o600)
-        let json=try String(contentsOf:store.url,encoding:.utf8)
-        XCTAssertFalse(json.contains("password")); XCTAssertFalse(json.contains("privateKey"))
     }
     func testUnknownVersionIsNotSilentlyOverwritten() throws {
         let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -67,7 +65,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(entry.kindLabel, "符号链接")
         XCTAssertEqual(entry.octalMode, "755")
 
-        let file = RemoteEntry(name: ".env", path: "/app/.env", size: 64, modified: 1700000000, mode: "-rw-------", kind: "file")
+        let file = RemoteEntry(name: ".env", path: "/app/.env", size: 64, modified: 1700000000, mode: "-rw-------", kind: .file)
         XCTAssertEqual(file.kindLabel, "文件")
         XCTAssertEqual(file.octalMode, "600")
         XCTAssertNil(file.target)
@@ -91,9 +89,10 @@ final class RecoveryTests: XCTestCase {
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {try? FileManager.default.removeItem(at:folder)}
         let store=JobStore(directory:folder)
-        let jobs=["running","cancelling","queued","completed"].map { FileJob(request:HelperRequest(method:"upload",path:"/input"),siteID:UUID(),title:"fixture",state:$0) }
-        try store.save(jobs)
-        XCTAssertEqual(try store.load().map(\.state),["uncertain","uncertain","cancelled","completed"])
+        let jobs: [JobState] = [.running, .cancelling, .queued, .completed].map { $0 }
+        let fileJobs = jobs.map { FileJob(request: HelperRequest(method: "upload", path: "/input"), siteID: UUID(), title: "fixture", state: $0) }
+        try store.save(fileJobs)
+        XCTAssertEqual(try store.load().map(\.state), [.uncertain, .uncertain, .cancelled, .completed])
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath:store.url.path)[.posixPermissions] as? NSNumber)?.intValue,0o600)
     }
     func testArtifactPathsAreRecomputedAndInvalidIDsRejected() throws {

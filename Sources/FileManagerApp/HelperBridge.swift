@@ -66,7 +66,7 @@ enum BridgeError: LocalizedError {
         Self.setNonBlocking(stdoutHandle.fileDescriptor)
         Self.setNonBlocking(stderrHandle.fileDescriptor)
 
-        var lineBuffer = Data()
+        var framer = LineFramer()
         var stderrBuffer = Data()
         let readQueue = self.readQueue
 
@@ -107,17 +107,13 @@ enum BridgeError: LocalizedError {
             while true {
                 let n = Darwin.read(fd, &chunk, chunk.count)
                 if n > 0 {
-                    lineBuffer.append(contentsOf: chunk[..<n])
-                    if lineBuffer.count > 8 * 1024 * 1024 {
-                        lineBuffer.removeAll()
+                    switch framer.append(Data(chunk[..<n])) {
+                    case .lines(let extracted):
+                        lines.append(contentsOf: extracted)
+                    case .overflow:
                         overflow = true
-                        break
                     }
-                    while let end = lineBuffer.firstIndex(of: 0x0a) {
-                        let line = Data(lineBuffer[..<end])
-                        lineBuffer.removeSubrange(...end)
-                        if !line.isEmpty { lines.append(line) }
-                    }
+                    if overflow { break }
                 } else if n == 0 {
                     eof = true
                     break

@@ -312,6 +312,14 @@ func listDirectory(ctx context.Context, client *sftp.Client, directory string) (
 		}
 		return "", nil, false, err
 	}
+	sort.Slice(files, func(i, j int) bool {
+		iDir := files[i].IsDir() && files[i].Mode()&os.ModeSymlink == 0
+		jDir := files[j].IsDir() && files[j].Mode()&os.ModeSymlink == 0
+		if iDir != jDir {
+			return iDir
+		}
+		return files[i].Name() < files[j].Name()
+	})
 	// Bound JSON frame size; the library currently gathers the listing before returning.
 	truncated := len(files) > 10000
 	if truncated {
@@ -348,20 +356,13 @@ func listDirectory(ctx context.Context, client *sftp.Client, directory string) (
 			}
 		}
 		item := entry{Name: name, Path: fullPath, Size: f.Size(), Modified: f.ModTime().Unix(), Mode: f.Mode().String(), Kind: kind, Target: target}
-		encoded, _ := json.Marshal(item)
-		frameBytes += len(encoded) + 1
+		frameBytes += 128 + len(name)*2 + len(fullPath)*2 + len(item.Mode) + len(item.Kind) + len(target)*2
 		if frameBytes > 4*1024*1024 {
 			truncated = true
 			break
 		}
 		entries = append(entries, item)
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if (entries[i].Kind == "directory") != (entries[j].Kind == "directory") {
-			return entries[i].Kind == "directory"
-		}
-		return entries[i].Name < entries[j].Name
-	})
 	return resolved, entries, truncated, nil
 }
 

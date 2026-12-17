@@ -14,9 +14,7 @@ import FileManagerCore
         if panel.runModal() == .OK { upload(panel.urls) }
     }
 
-    var policyLabel: String {
-        ["keepBoth": "保留两者", "skip": "跳过", "replace": "替换文件、合并目录"][conflictPolicy] ?? "保留两者"
-    }
+    var policyLabel: String { conflictPolicy.label }
 
     func upload(_ urls: [URL]) {
         guard canUpload else { return }
@@ -58,7 +56,7 @@ import FileManagerCore
         if name == entry.name { return }
         var request = HelperRequest(method: "move", path: entry.path)
         request.destination = join(RemotePath.parent(of: entry.path), name)
-        request.policy = "error"
+        request.policy = ConflictPolicy.error.rawValue
         request.site = selectedSite
         request.site?.workspace = nil
         performQuickOperations([request])
@@ -85,7 +83,7 @@ import FileManagerCore
             let requests = targets.map { entry -> HelperRequest in
                 var request = HelperRequest(method: "move", path: entry.path)
                 request.destination = join(trimmed, entry.name)
-                request.policy = conflictPolicy
+                request.policy = conflictPolicy.rawValue
                 request.site = selectedSite
                 request.site?.workspace = nil
                 return request
@@ -146,13 +144,12 @@ import FileManagerCore
 
         let prompt = infoText + "\n\n如需修改权限，请输入八进制权限（如 644、0644 或 755）："
         guard let raw = askText("属性与权限", message: prompt, initial: entry.octalMode ?? "") else { return }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let normalized = (trimmed.count == 4 && trimmed.hasPrefix("0")) ? String(trimmed.dropFirst()) : trimmed
-        guard normalized.count == 3, normalized.allSatisfy({ "01234567".contains($0) }), let mode = UInt32(normalized, radix: 8) else {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let parsed = FilePermissions.parseOctal(raw) else {
             error = "请输入三位或四位八进制权限（例如 644 或 0755）。"
             return
         }
+        let (mode, normalized) = parsed
         if normalized == entry.octalMode { return }
         guard !sessionReadOnly else { error = "当前为只读连接，不能修改权限。"; return }
         if ServerSafety.sensitive(entry.path), mode & 0o077 != 0 {

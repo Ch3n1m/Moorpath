@@ -7,22 +7,45 @@ public enum StagingKind: Equatable, Sendable {
     case remote
 }
 
+public enum JobState: String, Codable, Equatable, Sendable {
+    case queued, running, cancelling, completed, failed, cancelled, uncertain
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = JobState(rawValue: raw) ?? .uncertain
+    }
+
+    public var isActive: Bool { self == .running || self == .cancelling }
+    public var isPending: Bool { self == .queued || isActive }
+    public var canRetry: Bool { self == .failed || self == .cancelled || self == .uncertain }
+
+    public var label: String {
+        switch self {
+        case .queued: return "等待中"
+        case .running: return "执行中"
+        case .cancelling: return "正在取消"
+        case .completed: return "完成"
+        case .failed: return "部分失败"
+        case .cancelled: return "已取消"
+        case .uncertain: return "需核对结果"
+        }
+    }
+}
+
 public struct FileJob: Codable, Identifiable {
     public var id: String { request.id }
     public var request: HelperRequest
     public var siteID: UUID?
     public var title: String
-    public var state: String
+    public var state: JobState
     public var detail: String
     public var done: Int64
     public var total: Int64
     public var results: [String] = []
     public var reportURL: URL?
-    public var canRetry: Bool { ["failed", "cancelled", "uncertain"].contains(state) }
-    public var stateLabel: String {
-        ["queued":"等待中", "running":"执行中", "cancelling":"正在取消", "completed":"完成", "failed":"部分失败", "cancelled":"已取消", "uncertain":"需核对结果"][state] ?? state
-    }
-    public init(request: HelperRequest, siteID: UUID?, title: String, state: String = "queued", detail: String = "等待执行", done: Int64 = 0, total: Int64 = 0) {
+    public var canRetry: Bool { state.canRetry }
+    public var stateLabel: String { state.label }
+    public init(request: HelperRequest, siteID: UUID?, title: String, state: JobState = .queued, detail: String = "等待执行", done: Int64 = 0, total: Int64 = 0) {
         self.request=request; self.siteID=siteID; self.title=title; self.state=state; self.detail=detail; self.done=done; self.total=total
     }
 }
@@ -50,10 +73,10 @@ public struct JobStore {
             // Recompute local artifacts; never trust serialized arbitrary paths for cleanup/export.
             job.reportURL=folder.appendingPathComponent("任务报告.txt")
             job.request.recovery=folder.appendingPathComponent("Staging").path
-            if ["running","cancelling"].contains(job.state) {
-                job.state="uncertain"; job.detail="上次任务被中断，请检查目标目录或清理临时文件。"
-            } else if job.state == "queued" {
-                job.state="cancelled"; job.detail="上次排队的任务未执行，可手动重试。"
+            if job.state.isActive {
+                job.state = .uncertain; job.detail = "上次任务被中断，请检查目标目录或清理临时文件。"
+            } else if job.state == .queued {
+                job.state = .cancelled; job.detail = "上次排队的任务未执行，可手动重试。"
             }
             return job
         }

@@ -68,24 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification:Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps:true)
-        // Render our own demo window for repeatable visual QA; never captures other apps.
-        if CommandLine.arguments.contains("--demo"), let argument = CommandLine.arguments.first(where:{$0.hasPrefix("--snapshot=")}) {
-            let path=String(argument.dropFirst("--snapshot=".count))
-            DispatchQueue.main.asyncAfter(deadline:.now()+2) {
-                if CommandLine.arguments.contains("--compact"), let window=NSApp.windows.first(where:{$0.isVisible}) {
-                    window.setContentSize(NSSize(width:980,height:660))
-                    window.contentView?.layoutSubtreeIfNeeded()
-                }
-                // SwiftUI needs a run-loop turn to settle after an AppKit resize.
-                DispatchQueue.main.asyncAfter(deadline:.now()+0.25) {
-                    guard let view=NSApp.windows.first(where:{$0.isVisible})?.contentView,
-                          let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) else {NSApp.terminate(nil); return}
-                    view.cacheDisplay(in:view.bounds,to:bitmap)
-                    if let data=bitmap.representation(using:.png,properties:[:]) {try? data.write(to:URL(fileURLWithPath:path))}
-                    NSApp.terminate(nil)
-                }
-            }
-        }
+        DemoRunner.scheduleSnapshotIfRequested()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
 }

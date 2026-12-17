@@ -145,12 +145,7 @@ struct MainView: View {
     private var diskCapacity: some View {
         let usage = model.diskUsage
         let color: Color = usage?.level == 2 ? .red : usage?.level == 1 ? .orange : Palette.accent
-        let reason: String = switch model.diskStatus {
-        case "unsupported": "服务器未提供磁盘容量查询"
-        case "timeout": "容量查询超时，重连后重试"
-        default: "暂时无法读取磁盘容量"
-        }
-        let description = usage?.detail ?? reason
+        let description = usage?.detail ?? model.diskStatus.unavailableReason
         return VStack(alignment:.trailing,spacing:7) {
             GeometryReader { geometry in
                 ZStack(alignment:.leading) {
@@ -325,9 +320,9 @@ struct MainView: View {
             Group {
                 HStack {
                     Picker("同名项目",selection:$model.conflictPolicy) {
-                        Text("保留两者").tag("keepBoth")
-                        Text("跳过").tag("skip")
-                        Text("替换文件、合并目录").tag("replace")
+                        Text("保留两者").tag(ConflictPolicy.keepBoth)
+                        Text("跳过").tag(ConflictPolicy.skip)
+                        Text("替换文件、合并目录").tag(ConflictPolicy.replace)
                     }.frame(width:300)
                     Spacer()
                     Button("清除已结束",action:model.clearFinishedJobs)
@@ -340,12 +335,12 @@ struct MainView: View {
                         LazyVStack(spacing:10) {
                             ForEach(model.jobs) { job in
                                 HStack(spacing:12) {
-                                    Image(systemName:job.state == "completed" ? "checkmark.circle" : "arrow.up.arrow.down.circle").foregroundStyle(Palette.accent)
+                                    Image(systemName:job.state == .completed ? "checkmark.circle" : "arrow.up.arrow.down.circle").foregroundStyle(Palette.accent)
                                     VStack(alignment:.leading,spacing:3) {
                                         Text(job.title).font(.system(size:12)).lineLimit(1)
                                         Text(job.stateLabel + " · " + job.detail).font(.system(size:10)).foregroundStyle(Palette.secondary).lineLimit(1)
                                     }.frame(maxWidth:.infinity,alignment:.leading)
-                                    if job.state == "running" || job.state == "cancelling" {
+                                    if job.state.isActive {
                                         if job.total > 0 {
                                             VStack(spacing:3) {
                                                 ProgressView(value:min(Double(job.done)/Double(job.total),1))
@@ -354,8 +349,8 @@ struct MainView: View {
                                             }.frame(width:110)
                                         }
                                         else {ProgressView().controlSize(.small)}
-                                        Button("取消") {model.cancelJob(job.id)}.disabled(job.state == "cancelling")
-                                    } else if job.state == "queued" {Button("取消") {model.cancelJob(job.id)}}
+                                        Button("取消") {model.cancelJob(job.id)}.disabled(job.state == .cancelling)
+                                    } else if job.state == .queued {Button("取消") {model.cancelJob(job.id)}}
                                     else if job.canRetry {Button("重试") {model.retryJob(job.id)}.disabled(!model.canInspect || !ServerSafety.allows(job.request.method, readOnly: model.sessionReadOnly) || job.siteID != model.selectedSiteID)}
                                     let stage = model.stagingKind(for: job.id)
                                     if stage != .none {
