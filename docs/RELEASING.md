@@ -1,36 +1,33 @@
-# Release procedure
+# Release Procedure
 
-Requires Xcode command-line tools, Go 1.25+, a clean checkout, and macOS. Source artifacts include a deterministic vector icon generator; rebuilding that asset uses `swift scripts/make-icon.swift build/AppIcon.iconset` and `iconutil -c icns build/AppIcon.iconset -o Resources/AppIcon.icns`.
+Building a distributable Universal DMG requires macOS, Xcode Command Line Tools (Swift 5.9+), Go 1.25+, and a clean Git working tree.
+
+## Local Build & Verification
 
 ```sh
 scripts/test.sh
 scripts/test-integration.sh
 scripts/test-performance.sh
 scripts/release.sh
-scripts/verify-dmg.sh dist/Moorpath-1.1.0-universal-local-unnotarized.dmg
+scripts/verify-dmg.sh dist/Moorpath-1.2.0-universal-local-unnotarized.dmg
 ```
 
-`release.sh` compiles both architectures for macOS 14, combines the app and both helpers with lipo, signs inner binaries before the bundle, creates a compressed DMG with an Applications link and installation guide, verifies the image, and writes SHA-256. The image records the source commit. Dirty trees are refused; `ALLOW_DIRTY=1` is only for development packaging checks. Generated packages, caches and local tools are ignored by Git.
+`scripts/release.sh` builds `arm64` and `x86_64` binaries targeting macOS 14.0, merges them with `lipo`, signs nested helpers before the `.app` bundle, packages a compressed UDZO DMG (`Moorpath.app`, `/Applications` symlink, `安装说明.md`, `BUILD-INFO.txt`), and writes a `.sha256` checksum.
 
-The install verification mounts read-only, copies the app into a temporary project directory, verifies signatures and architectures, runs the copied app's own demo renderer, then unmounts. It never overwrites the user's installed app or modifies their SSH/profile files.
+To run packaging checks on an uncommitted tree during development, pass `ALLOW_DIRTY=1`.
 
-## Developer ID and notarization
+## Developer ID Signing & Notarization
 
-The local 1.1 build is **ad-hoc signed and unnotarized**. No valid signing identity was available on this machine. The following path is implemented but has not been executed without credentials:
+By default `scripts/release.sh` produces an ad-hoc signed image (`local-unnotarized`). To produce a Developer ID signed and notarized distribution DMG, provide your signing identity and an existing `notarytool` keychain profile:
 
 ```sh
 SIGNING_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
-NOTARY_PROFILE='your-existing-keychain-profile' scripts/release.sh
+NOTARY_PROFILE='your-notary-keychain-profile' \
+scripts/release.sh
 ```
 
-Use an existing Keychain profile for `notarytool`; do not put Apple account passwords, private keys, or tokens in scripts, repository files or release notes. With an identity, signing enables hardened runtime and timestamping. With a notary profile, the script submits a ZIP, staples and validates the app, packages the DMG, then submits/staples/validates the DMG. Submission failure stops the pipeline; file naming distinguishes `local-unnotarized`, `signed-unnotarized`, and `notarized` outputs.
+Never commit certificates, private keys, or Apple credentials to the repository.
 
-This follows Apple's [notarization requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and [custom workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow). An ad-hoc signature is not an Apple distribution certificate or proof of Gatekeeper acceptance.
+## GitHub Actions
 
-## Git and CI
-
-Commit verified changes in stages. Before tagging, check `git diff --check`, a clean worktree, tests and install verification. Create an annotated `v1.1.0` tag; push `main` and that tag only to the user-authorized destination, without force. GitHub Actions runs read-only tests and Universal packaging; artifacts are explicitly unnotarized. The workflow does not publish a GitHub Release, use signing secrets, or claim CI passed before a run actually completes.
-
-Intel/minimum-OS physical tests, real network/environment compatibility and human-assisted authentication remain separate from cross-compilation and automated local fixtures. Record unsupported checks rather than silently treating them as passed.
-
-The visible brand is Moorpath · 泊径. Internal executable/helper/module names and `local.filemanager.desktop` remain stable for upgrade compatibility. Publish the verified DMG and SHA-256 as release assets, never commit generated binaries or personal configuration.
+`.github/workflows/ci.yml` runs `scripts/test.sh`, `scripts/test-integration.sh`, and `scripts/release.sh` on `macos-15` for pushes to `main`, `v*` tags, and pull requests, uploading the resulting unnotarized DMG as a workflow artifact.

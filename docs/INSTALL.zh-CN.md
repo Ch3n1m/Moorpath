@@ -1,27 +1,31 @@
-# 安装 Moorpath · 泊径 1.1
+# 安装 Moorpath · 泊径
 
-系统要求：macOS 14 或更新版本。Universal 应用包含 Apple Silicon 与 Intel 两种架构。
+* **系统要求**：macOS 14 或更新版本（Universal 安装包同时包含 Apple Silicon 与 Intel 架构）。
 
-1. 打开 DMG，将 Moorpath 拖到 Applications。
-2. 弹出磁盘映像，从“应用程序”启动 Moorpath。
-3. 添加 SSH 地址或配置别名；端口、用户名留空可继承系统 SSH 配置。首次连接核对主机指纹，再输入需要的密码/口令。
+## 安装步骤
 
-## 本次构建的签名状态
+1. 打开下载的 `.dmg` 镜像，将 **Moorpath.app** 拖入右侧 **Applications** 文件夹。
+2. 弹出镜像后，从“应用程序”打开 Moorpath。
+3. 点击左下角 **添加服务器**，填入服务器 IP、域名、`user@host` 或本机 `~/.ssh/config` 中的主机别名；若端口、用户名留空，会自动沿用你的 SSH 配置。
+4. 首次连接同一台服务器时，按提示确认主机指纹；如有密码或私钥口令，会在弹出的原生窗口中验证。
 
-文件名含 `local-unnotarized` 表示本地 ad-hoc 签名，**没有 Apple Developer ID 公证**。它不是可保证通过 Gatekeeper 的对外公证发行包。仅在确认来源及 SHA-256 后使用；若被系统阻止，可在 macOS“系统设置 → 隐私与安全性”中按系统提供的提示检查与允许打开。不要关闭系统安全机制或执行批量移除隔离属性命令。
+---
 
-文件名含 `notarized` 且不含 `unnotarized` 才表示发行流水线完成签名、公证与票据装订。构建状态同时记录在磁盘映像的 BUILD-INFO.txt 中。
+## 首次打开遇到“无法验证开发者”怎么办？
 
-## 恢复与卸载
+名称中带有 `local-unnotarized` 的安装包使用本地 ad-hoc 签名，**未经过 Apple Developer ID 签名与公证**（带有 `notarized` 且不含 `unnotarized` 的版本才经过 Apple 公证）。
 
-站点配置及任务报告位于 `~/Library/Application Support/FileManager/`。应用不保存密码或私钥内容。重启会恢复任务记录，未完成写操作不会自动重放；连接原站点后，可在任务区核对、重试或清理有记录的临时文件。
+下载后可先用 `.sha256` 校验完整性；如果首次打开被 macOS 拦截：
 
-切换站点、断开、睡眠会停止当前会话。取消不会撤销已经完成的写入或删除。删除是永久删除，没有废纸篓。
+1. 在弹窗中点击 **完成**（或好）。
+2. 打开 **系统设置 → 隐私与安全性**，向下滚动找到被拦截的 Moorpath 提示，点击 **仍要打开** 即可。
 
-卸载时移除 Applications 中的 Moorpath.app 即可；个人站点与恢复记录保留。如需删除记录，请先处理遗留临时文件，再自行移除上述 Application Support 子目录。不要删除 `~/.ssh`。
+---
 
-## 从 FileManager 升级
+## 本地数据存放与卸载
 
-Moorpath · 泊径是 FileManager 的后续版本。Bundle ID 和 `~/Library/Application Support/FileManager/` 保持不变，原站点与任务记录直接沿用。先退出旧应用，再安装 Moorpath.app；确认配置正常后，可将旧 FileManager.app 移到废纸篓，避免同时运行两个版本。不需要删除或迁移个人配置。
-
-每台服务器可固定最多 20 个目录，并保留最近 10 个成功访问位置。⌘K 打开快速前往，⌘⌥C 复制所选项目的绝对路径（未选择时复制当前目录）。服务器设置中的“只读连接”允许浏览和下载，禁止上传、删除、移动、权限修改和远程临时文件清理；修改设置后需重新连接。
+* **配置与记录位置**：`~/Library/Application Support/FileManager/`
+  * `sites.json`：你保存的服务器地址、端口、用户名、密钥路径与固定目录（权限 `0600`）。
+  * `Tasks/`：传输历史摘要、任务报告及未完成传输的本地临时索引。
+  * **Moorpath 不保存密码或私钥文件内容**。
+* **卸载方式**：将“应用程序”中的 `Moorpath.app` 移入废纸篓即可；如不需要保留历史配置，可自行删除 `~/Library/Application Support/FileManager/`。请勿误删 `~/.ssh`。

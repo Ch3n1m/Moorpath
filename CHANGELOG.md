@@ -1,36 +1,34 @@
 # Changelog
 
+## 1.2.0 — 2026-12-18
+
+A stability, performance, and usability overhaul focused on making daily VPS maintenance fast and reliable.
+
+### Reliability & Performance
+* **Concurrent pipelined SFTP transfers**: Enabled concurrent SFTP reads/writes (`MaxConcurrentRequestsPerFile(32)`), switched uploads/downloads/remote copies to streaming `ReadFrom` / `WriteTo` pipelines, and eliminated per-file `fsync` barriers and redundant cleanup round-trips.
+* **Active file downloads**: Transferring files that are actively being written (such as live server logs) now commits with a warning instead of failing and deleting the transferred file.
+* **Deadlock-free IPC & SSH diagnostics**: Replaced `HelperBridge` locking and `DispatchQueue.main.sync` with non-blocking GCD `DispatchSource` read/write queues; expanded SSH error classification and added an expandable "查看详情" diagnostic viewer when connections fail.
+* **Permission & filesystem compatibility**: Remote `mkdir` and `create` now respect server `umask` instead of forcing `0700`/`0600`; downloads preserve owner readability; non-hardlink filesystems fall back gracefully to `Rename`; cancel timeout raised from 3s to 15s.
+* **Safer state handling**: Fixed a deadlock that prevented cleaning local `.part` staging files while connected in read-only mode; prevented pruning/accidental deletion of hidden/filtered-out selections; avoided disconnecting active sessions when editing or removing inactive servers.
+
+### Usability & Architecture
+* **Decoupled browsing & transfers**: Directory navigation, attribute inspection, and quick file operations remain responsive while background transfers run.
+* **Instant lightweight operations**: `mkdir`, `create`, `rename`, `move`, `delete`, and `chmod` execute directly without cluttering the transfer queue or writing task report directories.
+* **Symlinks, `~`, and UI polish**: Display symlink targets (`→ target`), allow opening directory symlinks directly, support `~` path expansion, fix `keepBoth` naming for dotfiles (`.env (1)`) and dotted folders (`v1.0 (1)`), show full year in timestamps, pre-fill octal mode in permissions (`644` / `0644`), add empty-area context menu and drag-and-drop highlight, and rewrite UI copy into natural Chinese.
+* **Code & test cleanup**: Deterministic pre-truncation directory sorting and O(1) frame size estimation in the Go helper; strong enum types (`EntryKind`, `ConflictPolicy`, `DiskStatus`, `JobState`), `LineFramer`, and `AppLogicTests` in `FileManagerCore`.
+
 ## 1.1.0 — 2026-09-24
 
-Moorpath · 泊径: the first feature update for personal VPS workflows. Renamed the app and release artifacts while keeping the bundle identifier, site storage and task journals compatible.
+Moorpath · 泊径: feature update for personal VPS workflows while preserving bundle ID, site config, and task journal compatibility.
 
-- Per-server pinned folders (20) and recent successful locations (10), quick navigation with ⌘K, explicit common VPS paths, and multi-selection absolute-path copying with ⌘⌥C.
-- Optional read-only connections, enforced at UI, enqueue, dispatch and helper boundaries. Browsing/downloads remain available; writes, retries and remote cleanup cannot bypass the session policy.
-- Filename-based sensitive-file hints and confirmation before opening group/other permissions. Contextual hints for configuration, logs and web/service directories.
-- Regression coverage for legacy configuration, task identity, bounded navigation metadata and helper-level write rejection with successful downloads.
-
-
-- Add a compact used/total capacity bar for the current remote directory's filesystem, with account-available space in its tooltip and accessible description. Refresh on connection, directory listing and post-task refresh; unsupported, invalid or timed-out capacity queries degrade without blocking file operations.
-- Document native UI constraints in DESIGN.md and record naming/product research without changing the application name.
+* Per-server pinned folders (up to 20) and recent locations (up to 10), `⌘K` quick navigation, and `⌘⌥C` multi-selection path copying.
+* Optional read-only connection mode enforced across UI and helper layers.
+* Current-filesystem disk capacity indicator via SFTP `statvfs@openssh.com`, plus sensitive-filename permission prompts and system directory hints.
 
 ## 1.0.0 — 2026-09-20
 
-First versioned desktop distribution, with a local unnotarized Universal DMG.
+Initial versioned desktop release with Universal DMG packaging (`local-unnotarized`).
 
-- SSH/SFTP file management: uploads/downloads, recursive directories, create, rename, move, copy, permanent delete and ordinary permissions.
-- Bounded queue, current-file progress, conflict policy, cancellation and explicit retries. Temporary writes protect existing destinations; unsupported atomic replacements fail safely.
-- Persistent task history and reports. Interrupted tasks are restored for review and never automatically replayed. Recorded temporary files can be checked and cleaned after reconnecting the original site.
-- Safe sleep disconnect, explicit reconnect, ordered protocol backpressure and cached file-list sorting.
-- Added MFA, ProxyJump, native OpenSSH SFTP and recovery regression coverage, 128 MiB transfer and 12,000-item directory measurements.
-- Light/dark native UI, compact-window check, accessibility labels, file-operation keyboard shortcuts and app icon.
-- Universal build, optional Developer ID/notarization pipeline, verified copy-install DMG, SHA-256 and macOS CI workflow.
-
-Distribution limits: this build lacks Developer ID/notarization, and Intel/minimum macOS physical compatibility has not been verified. No password storage, automatic write replay, resume, sync, ACL/xattr cloning or trash. See README and release acceptance for tested scope.
-
-## 0.2.0 — 2026-09-19
-
-Core file operations and bidirectional transfer implementation, conflict handling and fault regression tests.
-
-## 0.1.0 — 2026-09-19
-
-Native macOS foundation, system OpenSSH authentication, site storage, private-key path discovery and read-only SFTP browsing.
+* SSH/SFTP file browsing, recursive upload/download, create, rename, move, copy, permanent delete, and ordinary permissions.
+* Bounded transfer queue with progress, cancellation, conflict policies, temporary staging, and crash recovery journals.
+* Loopback OpenSSH integration test suite (MFA, `ProxyJump`, `ssh-agent`, host key verification) and macOS light/dark UI.

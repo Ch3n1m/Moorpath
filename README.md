@@ -2,56 +2,107 @@
 
 # Moorpath · 泊径
 
-**在 Mac 上，轻松管理你的服务器文件。**
+**轻量、顺手的原生 macOS 服务器文件管理器**
 
-一款为个人 VPS 日常维护而设计的原生 macOS 文件管理器。通过 SSH 连接服务器，像浏览本地文件夹一样查看、整理和传输远程文件。
+基于 SwiftUI + 系统 OpenSSH + Go SFTP Helper 构建，直接复用本机 `~/.ssh/config` 与 `ssh-agent`，像使用本地访达一样管理你的 Linux / VPS 远程文件。
 
-[下载 Moorpath 1.1.0（DMG）](https://github.com/Ch3n1m/Moorpath/releases/download/v1.1.0/Moorpath-1.1.0-universal-local-unnotarized.dmg) · [所有版本](https://github.com/Ch3n1m/Moorpath/releases) · [安装说明](docs/INSTALL.zh-CN.md)
+[下载最新版本（Releases）](https://github.com/Ch3n1m/Moorpath/releases/latest) · [所有版本](https://github.com/Ch3n1m/Moorpath/releases) · [安装说明](docs/INSTALL.zh-CN.md)
 
-macOS 14 或更新版本 · Universal（Apple Silicon / Intel）
+macOS 14+ · Universal（Apple Silicon / Intel）· MIT License
 
 </div>
 
-![Moorpath 文件浏览与传输界面，浅色外观](docs/images/moorpath-light.png)
-
-<sub>Moorpath 1.1 演示界面，使用示例数据。</sub>
-
-## 为日常服务器管理而做
-
-- **浏览和整理文件**：查看远程目录、筛选当前文件列表，新建、重命名、复制、移动或删除文件，查看属性和权限。
-- **上传与下载**：拖入 Finder 中的文件或文件夹，或使用工具栏上传；选择远程项目即可下载。文件夹支持递归传输。
-- **常用目录随手可达**：为每台服务器固定常用目录，按 `⌘K` 快速前往固定目录、最近访问的位置或输入的路径。
-- **沿用 SSH 配置**：使用已有 SSH 配置、密钥或 ssh-agent 连接；首次连接时核对服务器指纹。服务器需要启用 SFTP。
-- **只读连接**：需要安心查看时开启只读，仍可浏览和下载，并阻止远程写操作。
-- **掌握传输情况**：查看任务进度和逐项结果，按需导出报告或手动重试；同名文件默认保留两者。
-- **了解磁盘空间**：查看当前目录所在磁盘的使用情况；服务器不支持查询时会显示不可用。
-- **融入 macOS**：原生界面支持浅色、深色和跟随系统外观。
+![Moorpath 浅色界面](docs/images/moorpath-light.png)
 
 <details>
-<summary>查看深色界面</summary>
+<summary>查看深色外观</summary>
 
-![Moorpath 文件浏览与传输界面，深色外观](docs/images/moorpath-dark.png)
+![Moorpath 深色界面](docs/images/moorpath-dark.png)
 
 </details>
 
-## 下载与安装
+---
 
-1. [下载 Moorpath 1.1.0 Universal DMG](https://github.com/Ch3n1m/Moorpath/releases/download/v1.1.0/Moorpath-1.1.0-universal-local-unnotarized.dmg)，打开后将 Moorpath 拖入 Applications。
-2. 从“应用程序”打开 Moorpath。添加服务器时输入 IP、域名、`user@host` 或 SSH 配置别名。
-3. 根据提示完成认证并核对服务器指纹，即可浏览和传输文件。
+## 为什么做 Moorpath
 
-**安装提示：**当前 DMG 为本地 ad-hoc 签名，尚未经过 Apple Developer ID 签名和公证，macOS 可能阻止首次打开。请确认下载来源，并参阅[安装说明](docs/INSTALL.zh-CN.md)中的处理方式。安装包包含 Apple Silicon 和 Intel 架构，但 Intel 与 macOS 14 尚未经过实机验证。
+很多远程文件管理软件要么是庞大的 Electron 套壳，要么塞满终端、监控图表、云盘同步，还要求重新导入私钥和密码。
 
-从 FileManager 升级时，请先退出旧版；Moorpath 会沿用原有服务器配置和任务记录。详情见[安装说明](docs/INSTALL.zh-CN.md#从-filemanager-升级)。
+Moorpath 只做一件事：**让你在 Mac 上舒服地看目录、改文件、传文件**——体积小、原生控件、不碰私钥内容，日常维护 VPS 够快够稳。
 
-## 使用前了解
+## 主要特性
 
-- 删除是永久删除，目前没有废纸篓或撤销功能；取消任务不会回滚已经完成的操作。
-- Moorpath 不保存密码或私钥内容。只读连接有助于避免应用内误操作，但不能替代服务器账户权限。
-- 当前不支持文件预览、在线编辑、断点续传或双向同步。一次连接一台服务器；执行任务时暂时无法浏览其他目录。
+* **无缝复用系统 SSH 配置**
+  * 直接调用 macOS 自带 `/usr/bin/ssh`，支持 `~/.ssh/config` 别名、`ssh-agent`、加密私钥、`ProxyJump` 跳板机与多步 MFA 交互验证。
+  * 不保存账号密码，也不读取私钥文件内容；仅在需要时通过原生认证弹窗将口令交给系统 SSH。
+* **传输与浏览互不阻塞**
+  * 底层采用并发读写流水线，支持文件与目录递归上传/下载、直接从访达拖入上传。
+  * 后台传输大文件时，前台依然可以自由切换目录、查看属性或执行轻量操作。
+* **轻量操作即时响应**
+  * 新建文件夹/空文件、重命名、移动、删除、修改八进制权限（支持 `644` / `0644`）即时完成，不打扰底部传输列表。
+  * 列表直接展示符号链接目标路径（`→ target`），支持双击进入目录软链；跳转路径支持 `~` 与 `~/...`。
+* **日常运维顺手细节**
+  * **常用目录书签**：为每台服务器固定最多 20 个常用目录，`⌘K` 一键直达固定目录、最近访问与常见路径。
+  * **磁盘空间概览**：标题栏右侧展示当前目录所在文件系统的已用 / 总量，可用空间不足时变色提示。
+  * **连接排障可见**：连接失败时给出中文原因分类，并可点“查看详情”复制 SSH 原始诊断输出。
+* **防误操作设计**
+  * 支持将生产服务器设为**只读连接**（可浏览、下载与查看属性，阻止远程写入）。
+  * 删除前二次确认；同名处理默认“保留两者”；传输中断保留本地恢复记录，可清理未完成的 `.part` 临时文件（本地下载临时文件在只读或离线状态下也能清理）。
 
-## 反馈与开发
+---
 
-遇到问题或有功能建议，欢迎在 [GitHub Issues](https://github.com/Ch3n1m/Moorpath/issues) 中反馈；请避免分享密码、私钥或服务器敏感信息。
+## 常用快捷键
 
-想从源码构建或了解实现与使用边界，请查看[技术说明](docs/TECHNICAL.zh-CN.md)、[更新记录](CHANGELOG.md)和[发布说明](docs/RELEASING.md)。Moorpath 使用 [MIT 许可证](LICENSE)；第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+| 快捷键 | 功能 | 快捷键 | 功能 |
+| --- | --- | --- | --- |
+| `⌘N` | 添加服务器 | `⌘⇧U` | 上传文件或文件夹 |
+| `⌘K` | 前往目录 | `⌘⇧D` | 下载选中项目 |
+| `⌘R` | 刷新当前目录 | `⌘⇧N` | 新建文件夹 |
+| `⌘↑` / `⌘↓` | 上级目录 / 进入目录 | `⌘I` | 属性与权限 |
+| `⌘⌥C` | 复制选中绝对路径 | `⌘⇧.` | 显示/隐藏点文件 |
+| `⌘⌫` | 永久删除选中项目 | — | — |
+
+---
+
+## 安装与首次打开
+
+1. 从 [Releases](https://github.com/Ch3n1m/Moorpath/releases/latest) 下载 Universal DMG（`Moorpath-1.2.0-universal-local-unnotarized.dmg`）。
+2. 打开 DMG，将 **Moorpath.app** 拖入 **Applications**。
+3. 从“应用程序”打开。点击“添加服务器”，填写 IP、域名、`user@host` 或 `~/.ssh/config` 里的主机别名即可连接。
+
+> **关于未公证提醒**：当前个人本地构建采用 ad-hoc 签名（未经过 Apple Developer ID 公证）。首次打开若被 macOS 拦截，请在**系统设置 → 隐私与安全性**中点击“仍要打开”。更多细节见 [安装说明](docs/INSTALL.zh-CN.md)。
+
+---
+
+## 从源码构建
+
+环境要求：macOS 14+、Xcode Command Line Tools（Swift 5.9+）、Go 1.25+。
+
+```sh
+# 1. 构建原生 .app（产物位于 build/Moorpath.app）
+scripts/build.sh
+
+# 2. 运行 Swift + Go 单元测试
+scripts/test.sh
+
+# 3. 打包 Universal DMG（需干净的 Git 工作区）
+scripts/release.sh
+```
+
+> 请使用 `scripts/build.sh` 构建并运行 `.app`（完整连接依赖打包在 `.app/Contents/Helpers/` 中的辅助二进制），不要直接用 `swift run`。
+
+---
+
+## 当前取舍
+
+为了让软件保持轻巧与可预测，以下功能目前不在范围内：
+
+* 不内置完整 SSH 终端、在线代码编辑器、文件预览（Quick Look）、断点续传或双向同步。
+* 远程删除为直接删除（无废纸篓）；单窗口一次连接一台服务器。
+* 服务端需要已启用可用的 SFTP 子系统。
+
+---
+
+## 更多文档与许可
+
+* [安装说明](docs/INSTALL.zh-CN.md) · [技术与架构说明](docs/TECHNICAL.zh-CN.md) · [更新日志](CHANGELOG.md) · [发布流程](docs/RELEASING.md)
+* 开源许可：[MIT License](LICENSE) · 第三方组件声明：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
