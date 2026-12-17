@@ -118,6 +118,7 @@ public struct HelperResponse: Decodable, Sendable {
     public let error: String?
     public let code: String?
     public let truncated: Bool?
+    public let diagnostic: String?
     public let event: String?
     public let done: Int64?
     public let total: Int64?

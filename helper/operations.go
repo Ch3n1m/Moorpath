@@ -54,12 +54,9 @@ func (f filesystem) open(p string, flags int) (fileHandle, error) {
 }
 func (f filesystem) mkdir(p string) error {
 	if f.remote != nil {
-		if err := f.remote.Mkdir(p); err != nil {
-			return err
-		}
-		return f.remote.Chmod(p, 0700)
+		return f.remote.Mkdir(p)
 	}
-	return f.root.Mkdir(p, 0700)
+	return f.root.Mkdir(p, 0755)
 }
 func (f filesystem) chmod(p string, m os.FileMode) error {
 	if f.remote != nil {
@@ -98,7 +95,13 @@ func (f filesystem) commit(temp, dst string, replace bool) error {
 		// hardlink is exclusive and prevents even a nonconforming server rename from clobbering.
 		if _, ok := f.remote.HasExtension("hardlink@openssh.com"); ok {
 			if e := f.remote.Link(temp, dst); e != nil {
-				return e
+				if os.IsExist(e) {
+					return e
+				}
+				if _, se := f.remote.Lstat(dst); se == nil {
+					return os.ErrExist
+				}
+				return f.remote.Rename(temp, dst)
 			}
 			_ = f.remote.Remove(temp)
 			return nil
@@ -109,7 +112,13 @@ func (f filesystem) commit(temp, dst string, replace bool) error {
 		return f.root.Rename(temp, dst)
 	}
 	if e := f.root.Link(temp, dst); e != nil {
-		return e
+		if os.IsExist(e) {
+			return e
+		}
+		if _, se := f.root.Lstat(dst); se == nil {
+			return os.ErrExist
+		}
+		return f.root.Rename(temp, dst)
 	}
 	_ = f.root.Remove(temp)
 	return nil
@@ -174,6 +183,116 @@ func (o *operationRunner) check(depth int) error {
 		return errOperationLimit
 	}
 	return nil
+}
+
+type progressReader struct {
+	r    io.Reader
+	size int64
+	o    *operationRunner
+	from string
+	done int64
+}
+
+func (r *progressReader) Size() int64 { return r.size }
+
+func (r *progressReader) Read(p []byte) (int, error) {
+	if err := r.o.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.done += int64(n)
+		r.o.progress(r.from, r.done, r.size)
+	}
+	if err == nil {
+		if ctxErr := r.o.ctx.Err(); ctxErr != nil {
+			return n, ctxErr
+		}
+	}
+	return n, err
+}
+
+type progressWriter struct {
+	w     io.Writer
+	total int64
+	o     *operationRunner
+	from  string
+	done  int64
+}
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	if err := w.o.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := w.w.Write(p)
+	if n > 0 {
+		w.done += int64(n)
+		w.o.progress(w.from, w.done, w.total)
+	}
+	if err == nil {
+		if ctxErr := w.o.ctx.Err(); ctxErr != nil {
+			return n, ctxErr
+		}
+	}
+	return n, err
+}
+
+func (o *operationRunner) streamCopy(input, output fileHandle, from string, total int64) (int64, error) {
+	sftpSrc, srcRemote := input.(*sftp.File)
+	sftpDst, dstRemote := output.(*sftp.File)
+	if !srcRemote && dstRemote {
+		return sftpDst.ReadFrom(&progressReader{r: input, size: total, o: o, from: from})
+	}
+	if srcRemote && !dstRemote {
+		return sftpSrc.WriteTo(&progressWriter{w: output, total: total, o: o, from: from})
+	}
+	if srcRemote && dstRemote {
+		pr, pw := io.Pipe()
+		errCh := make(chan error, 1)
+		go func() {
+			_, wErr := sftpSrc.WriteTo(pw)
+			_ = pw.CloseWithError(wErr)
+			errCh <- wErr
+		}()
+		done, rErr := sftpDst.ReadFrom(&progressReader{r: pr, size: total, o: o, from: from})
+		_ = pr.CloseWithError(rErr)
+		wErr := <-errCh
+		if ctxErr := o.ctx.Err(); ctxErr != nil {
+			return done, ctxErr
+		}
+		if rErr != nil {
+			return done, rErr
+		}
+		if wErr != nil {
+			return done, wErr
+		}
+		return done, nil
+	}
+	buffer := make([]byte, 128*1024)
+	var done int64
+	for {
+		if e := o.ctx.Err(); e != nil {
+			return done, e
+		}
+		n, readErr := input.Read(buffer)
+		if n > 0 {
+			written, writeErr := output.Write(buffer[:n])
+			done += int64(written)
+			if writeErr != nil {
+				return done, writeErr
+			}
+			if written != n {
+				return done, io.ErrShortWrite
+			}
+			o.progress(from, done, total)
+		}
+		if readErr == io.EOF {
+			return done, nil
+		}
+		if readErr != nil {
+			return done, readErr
+		}
+	}
 }
 func chooseDestination(f filesystem, p, policy string) (string, bool, bool, error) {
 	info, e := f.stat(p)
@@ -258,8 +377,12 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 			}
 		}
 		if !exists {
-			if e = dst.chmod(target, info.Mode().Perm()); e != nil {
-				return e
+			perm := info.Mode().Perm()
+			if dst.remote == nil {
+				perm |= 0700
+			}
+			if e = dst.chmod(target, perm); e != nil {
+				o.emit(response{ID: o.req.ID, OK: true, Event: "item", Path: target, Status: "warning", Error: "已创建目录，但未能同步权限：" + e.Error()})
 			}
 		}
 		o.item(target, "completed", nil)
@@ -288,22 +411,22 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 	}
 	id := nonce()
 	temp := path.Join(path.Dir(target), ".filemanager-"+id+".part")
-	record := stageRecord{Version: 1, ID: id, Path: temp, Destination: target, LocalRoot: dst.localRoot}
-	manifest, e := saveStage(o.req.Recovery, record)
-	if e != nil {
-		return e
-	}
 	output, e := dst.open(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if e != nil {
-		if manifest != "" {
-			_ = os.Remove(manifest)
-		}
 		return e
 	}
 	closed := false
+	committed := false
+	var manifest string
 	defer func() {
 		if !closed {
 			_ = output.Close()
+		}
+		if committed {
+			if manifest != "" {
+				_ = os.Remove(manifest)
+			}
+			return
 		}
 		if cleanupErr := dst.remove(temp, false); cleanupErr != nil && !os.IsNotExist(cleanupErr) {
 			o.emit(response{ID: o.req.ID, OK: true, Event: "item", Path: temp, Status: "warning", Error: "临时文件清理未确认，请重新连接后检查"})
@@ -311,44 +434,20 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 			_ = os.Remove(manifest)
 		}
 	}()
-	record.Created = true
-	if _, e = saveStage(o.req.Recovery, record); e != nil {
-		return e
-	}
-	if e = dst.chmod(temp, 0600); e != nil {
-		return e
-	}
-	buffer := make([]byte, 128*1024)
-	var done int64
-	for {
-		if e = o.ctx.Err(); e != nil {
-			return e
-		}
-		n, readErr := input.Read(buffer)
-		if n > 0 {
-			written, writeErr := output.Write(buffer[:n])
-			done += int64(written)
-			if writeErr != nil {
-				return writeErr
-			}
-			if written != n {
-				return io.ErrShortWrite
-			}
-			o.progress(from, done, actual.Size())
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
-	after, e := input.Stat()
+	record := stageRecord{Version: 1, ID: id, Path: temp, Destination: target, LocalRoot: dst.localRoot, Created: true}
+	manifest, e = saveStage(o.req.Recovery, record)
 	if e != nil {
 		return e
 	}
-	if done != actual.Size() || after.Size() != actual.Size() || !after.ModTime().Equal(actual.ModTime()) {
-		return errors.New("来源在传输过程中变化，请重试")
+	if dst.remote != nil {
+		_ = dst.chmod(temp, 0600)
+	}
+	done, e := o.streamCopy(input, output, from, actual.Size())
+	if e != nil {
+		return e
+	}
+	if after, statErr := input.Stat(); statErr == nil && (done != actual.Size() || after.Size() != actual.Size() || !after.ModTime().Equal(actual.ModTime())) {
+		o.emit(response{ID: o.req.ID, OK: true, Event: "item", Path: from, Status: "warning", Error: "源文件在传输期间有更新，已保存当前读取到的内容"})
 	}
 	staged, e := output.Stat()
 	if e != nil {
@@ -356,17 +455,6 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 	}
 	if staged.Size() != done {
 		return errors.New("临时文件大小校验失败")
-	}
-	if syncer, ok := output.(interface{ Sync() error }); ok {
-		supported := dst.remote == nil
-		if dst.remote != nil {
-			_, supported = dst.remote.HasExtension("fsync@openssh.com")
-		}
-		if supported {
-			if e = syncer.Sync(); e != nil {
-				return e
-			}
-		}
 	}
 	if e = output.Close(); e != nil {
 		return e
@@ -376,12 +464,17 @@ func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth i
 		return e
 	}
 	// Preserve ordinary permissions only; never propagate setuid/setgid/sticky bits.
-	if e = dst.chmod(temp, info.Mode().Perm()); e != nil {
-		return e
+	perm := info.Mode().Perm()
+	if dst.remote == nil {
+		perm |= 0600
+	}
+	if e = dst.chmod(temp, perm); e != nil {
+		o.emit(response{ID: o.req.ID, OK: true, Event: "item", Path: target, Status: "warning", Error: "已传输文件，但未能同步权限：" + e.Error()})
 	}
 	if e = dst.commit(temp, target, exists); e != nil {
 		return fmt.Errorf("提交未确认，请检查目标后重试：%w", e)
 	}
+	committed = true
 	o.progress(target, done, done)
 	o.item(target, "completed", nil)
 	return nil
@@ -528,11 +621,7 @@ func runOperation(ctx context.Context, c *sftp.Client, r request, emit func(resp
 			var f fileHandle
 			f, err = remote.open(r.Path, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 			if err == nil {
-				err = remote.chmod(r.Path, 0600)
-				closeErr := f.Close()
-				if err == nil {
-					err = closeErr
-				}
+				err = f.Close()
 				if err == nil {
 					o.item(r.Path, "completed", nil)
 				}

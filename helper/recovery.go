@@ -40,9 +40,7 @@ func saveStage(directory string, record stageRecord) (string, error) {
 	}
 	temp := f.Name()
 	defer os.Remove(temp)
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
+	_, err = f.Write(data)
 	closeErr := f.Close()
 	if err != nil {
 		return "", err

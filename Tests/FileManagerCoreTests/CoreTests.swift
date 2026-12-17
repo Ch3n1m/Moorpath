@@ -61,6 +61,12 @@ final class CoreTests: XCTestCase {
         let response=try JSONDecoder().decode(HelperResponse.self,from:data)
         XCTAssertTrue(response.ok); XCTAssertEqual(response.path,"/")
         XCTAssertEqual(response.entries ?? [],[])
+        XCTAssertNil(response.diagnostic)
+
+        let diagData = Data(#"{"id":"43","ok":false,"error":"连接失败","diagnostic":"Permission denied (publickey)."}"#.utf8)
+        let diagResponse = try JSONDecoder().decode(HelperResponse.self, from: diagData)
+        XCTAssertFalse(diagResponse.ok)
+        XCTAssertEqual(diagResponse.diagnostic, "Permission denied (publickey).")
     }
 }
 
@@ -92,5 +98,72 @@ final class RecoveryTests: XCTestCase {
         let store=JobStore(directory:folder);try store.save([])
         let bad=Data("{\"version\":9,\"jobs\":[]}".utf8);try bad.write(to:store.url)
         XCTAssertThrowsError(try store.load());XCTAssertEqual(try Data(contentsOf:store.url),bad)
+    }
+
+    func testStagingKindAndSafeLocalCleanup() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let localRoot = folder.appendingPathComponent("downloads")
+        let outside = folder.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: localRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let store = JobStore(directory: folder.appendingPathComponent("Tasks"))
+
+        let noneJobID = UUID().uuidString
+        XCTAssertEqual(store.stagingKind(for: noneJobID), .none)
+
+        // Remote staging manifest (no localRoot)
+        let remoteJobID = UUID().uuidString
+        let remoteStageDir = try store.folder(for: remoteJobID).appendingPathComponent("Staging")
+        try FileManager.default.createDirectory(at: remoteStageDir, withIntermediateDirectories: true)
+        let remoteID = String(repeating: "a", count: 32)
+        let remoteManifest = """
+        {"version":1,"id":"\(remoteID)","path":"/var/www/.filemanager-\(remoteID).part","destination":"/var/www/index.html","created":true}
+        """
+        try remoteManifest.data(using: .utf8)!.write(to: remoteStageDir.appendingPathComponent("\(remoteID).json"))
+        XCTAssertEqual(store.stagingKind(for: remoteJobID), .remote)
+        XCTAssertThrowsError(try store.cleanLocalStaging(for: remoteJobID))
+
+        // Valid local staging manifest
+        let localJobID = UUID().uuidString
+        let localStageDir = try store.folder(for: localJobID).appendingPathComponent("Staging")
+        try FileManager.default.createDirectory(at: localStageDir, withIntermediateDirectories: true)
+        let localID = String(repeating: "b", count: 32)
+        let partURL = localRoot.appendingPathComponent(".filemanager-\(localID).part")
+        try Data("partial".utf8).write(to: partURL)
+        let localManifest = """
+        {"version":1,"id":"\(localID)","path":".filemanager-\(localID).part","destination":"app.log","localRoot":"\(localRoot.path)","created":true}
+        """
+        try localManifest.data(using: .utf8)!.write(to: localStageDir.appendingPathComponent("\(localID).json"))
+        XCTAssertEqual(store.stagingKind(for: localJobID), .local)
+        let cleaned = try store.cleanLocalStaging(for: localJobID)
+        XCTAssertEqual(cleaned, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partURL.path))
+        XCTAssertEqual(store.stagingKind(for: localJobID), .none)
+
+        // Reject symlink target and traversal
+        let badJobID = UUID().uuidString
+        let badStageDir = try store.folder(for: badJobID).appendingPathComponent("Staging")
+        try FileManager.default.createDirectory(at: badStageDir, withIntermediateDirectories: true)
+        let badID = String(repeating: "c", count: 32)
+        let protectedURL = outside.appendingPathComponent("secret.txt")
+        try Data("keep".utf8).write(to: protectedURL)
+        let symlinkPart = localRoot.appendingPathComponent(".filemanager-\(badID).part")
+        try FileManager.default.createSymbolicLink(at: symlinkPart, withDestinationURL: protectedURL)
+        let badManifest = """
+        {"version":1,"id":"\(badID)","path":".filemanager-\(badID).part","destination":"secret.txt","localRoot":"\(localRoot.path)","created":true}
+        """
+        try badManifest.data(using: .utf8)!.write(to: badStageDir.appendingPathComponent("\(badID).json"))
+        XCTAssertThrowsError(try store.cleanLocalStaging(for: badJobID))
+        XCTAssertEqual(try Data(contentsOf: protectedURL), Data("keep".utf8))
+
+        let travID = String(repeating: "d", count: 32)
+        try FileManager.default.removeItem(at: badStageDir.appendingPathComponent("\(badID).json"))
+        let travManifest = """
+        {"version":1,"id":"\(travID)","path":"../outside/.filemanager-\(travID).part","destination":"../outside/x","localRoot":"\(localRoot.path)","created":true}
+        """
+        try travManifest.data(using: .utf8)!.write(to: badStageDir.appendingPathComponent("\(travID).json"))
+        XCTAssertThrowsError(try store.cleanLocalStaging(for: badJobID))
     }
 }

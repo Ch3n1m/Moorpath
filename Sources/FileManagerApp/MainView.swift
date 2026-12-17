@@ -4,7 +4,7 @@ import FileManagerCore
 
 struct MainView: View {
     @EnvironmentObject var model: AppModel
-    @State private var confirmRemove = false
+    @State private var siteToRemove: Site?
     var body: some View {
         HStack(spacing:0) {
             sidebar.frame(width:218)
@@ -25,9 +25,12 @@ struct MainView: View {
             ConnectionSheet(site:model.editingSite ?? Site()).environmentObject(model)
         }
         .sheet(isPresented:$model.showPathSheet) { PathSheet(path:model.currentPath).environmentObject(model) }
-        .alert("移除服务器配置？",isPresented:$confirmRemove) {
-            Button("取消",role:.cancel) {}
-            Button("移除",role:.destructive,action:model.removeSelectedSite)
+        .alert("移除服务器配置？", isPresented: Binding(get: { siteToRemove != nil }, set: { if !$0 { siteToRemove = nil } })) {
+            Button("取消", role: .cancel) { siteToRemove = nil }
+            Button("移除", role: .destructive) {
+                if let site = siteToRemove { model.removeSite(site.id) }
+                siteToRemove = nil
+            }
         } message: {Text("只移除本机保存的站点，不会修改服务器上的文件。")}
     }
 
@@ -53,8 +56,8 @@ struct MainView: View {
                                 .background(site.id == model.selectedSiteID ? Palette.selection : .clear,in:RoundedRectangle(cornerRadius:6))
                         }.buttonStyle(.plain)
                         .contextMenu {
-                            Button("编辑") {model.chooseSite(site.id);model.editSite()}
-                            Button("移除…",role:.destructive) {model.chooseSite(site.id);confirmRemove=true}
+                            Button("编辑") { model.editingSite = site; model.showConnectionSheet = true }
+                            Button("移除…", role: .destructive) { siteToRemove = site }
                         }
                     }
                     if model.connected {
@@ -128,7 +131,7 @@ struct MainView: View {
                 }.buttonStyle(.bordered)
                 Menu {
                     Button("编辑服务器…",action:model.editSite)
-                    Button("移除服务器…",role:.destructive) {confirmRemove=true}
+                    Button("移除服务器…",role:.destructive) { siteToRemove = model.selectedSite }
                 } label: {Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).frame(width:22)
             }
         }.padding(.horizontal,24).padding(.top,20).padding(.bottom,18).background(Palette.toolbar)
@@ -320,7 +323,11 @@ struct MainView: View {
                                         Button("取消") {model.cancelJob(job.id)}.disabled(job.state == "cancelling")
                                     } else if job.state == "queued" {Button("取消") {model.cancelJob(job.id)}}
                                     else if job.canRetry {Button("重试") {model.retryJob(job.id)}.disabled(!model.canInspect || !ServerSafety.allows(job.request.method, readOnly: model.sessionReadOnly) || job.siteID != model.selectedSiteID)}
-                                    if model.hasStaging(job.id) { Button("清理临时文件") {model.cleanupStaging(job.id)}.disabled(!model.canOperate || job.siteID != model.selectedSiteID) }
+                                    let stage = model.stagingKind(for: job.id)
+                                    if stage != .none {
+                                        Button("清理临时文件") { model.cleanupStaging(job.id) }
+                                            .disabled(stage == .remote && (!model.canOperate || job.siteID != model.selectedSiteID))
+                                    }
                                     Button("详情") {model.showJobDetails(job.id)}
                                 }
                             }
@@ -350,9 +357,42 @@ struct MainView: View {
         HStack(alignment:.top,spacing:8) {
             Image(systemName:icon).foregroundStyle(warning ? Color.orange : Palette.accent)
             Text(text).font(.system(size:12)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-            Button {if warning {model.error=nil} else {model.notice=nil}} label:{Image(systemName:"xmark")}
+            if warning, let diagnostic = model.errorDiagnostic, !diagnostic.isEmpty {
+                Button("查看详情") { showDiagnosticAlert(diagnostic) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+            if warning, (model.storeUnavailable || model.recoveryUnavailable) {
+                Button("打开配置目录") { model.revealSupportFolder() }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+            Button {
+                if warning { model.error = nil; model.errorDiagnostic = nil }
+                else { model.notice = nil }
+            } label:{Image(systemName:"xmark")}
                 .buttonStyle(.plain).disabled(model.demo && model.notice == nil && !warning)
         }.padding(.horizontal,24).padding(.vertical,10).background(Palette.selection.opacity(0.65))
+    }
+
+    private func showDiagnosticAlert(_ diagnostic: String) {
+        let alert = NSAlert()
+        alert.messageText = "连接诊断详情"
+        alert.informativeText = "以下为 SSH 返回的原始诊断信息："
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 220))
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: scroll.bounds)
+        text.isEditable = false
+        text.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        text.string = diagnostic
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "关闭")
+        alert.addButton(withTitle: "复制")
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(diagnostic, forType: .string)
+        }
     }
 }
 

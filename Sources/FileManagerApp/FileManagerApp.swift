@@ -15,7 +15,7 @@ import AppKit
             MainView().environmentObject(model).preferredColorScheme(colorScheme)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.willSleepNotification)) { _ in model.prepareForSleep() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)) { _ in
-                    if !model.demo { model.notice="系统已唤醒。请重新连接服务器，未完成写任务不会自动重放。" }
+                    model.handleWake()
                 }
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.disconnect() }
         }

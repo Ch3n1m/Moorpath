@@ -62,6 +62,7 @@ type response struct {
 	Error      string     `json:"error,omitempty"`
 	Code       string     `json:"code,omitempty"`
 	Truncated  bool       `json:"truncated,omitempty"`
+	Diagnostic string     `json:"diagnostic,omitempty"`
 	Event      string     `json:"event,omitempty"`
 	Done       int64      `json:"done,omitempty"`
 	Total      int64      `json:"total,omitempty"`
@@ -209,14 +210,46 @@ func connectUsing(ctx context.Context, config site, askpass string, configure fu
 	go func() { sess.wait <- cmd.Wait() }()
 	// Bound the entire authentication + subsystem handshake; closing kills Askpass in the process group.
 	handshake := time.AfterFunc(120*time.Second, cancel)
-	client, err := sftp.NewClientPipe(stdout, stdin, sftp.UseConcurrentWrites(false))
+	client, err := sftp.NewClientPipe(
+		stdout, stdin,
+		sftp.UseConcurrentWrites(true),
+		sftp.UseConcurrentReads(true),
+		sftp.MaxConcurrentRequestsPerFile(32),
+	)
 	handshake.Stop()
 	if err != nil {
+		raw := stderr.text()
 		sess.close()
-		return nil, fmt.Errorf("%s", classifyConnection(stderr.text()))
+		return nil, &connectionError{summary: classifyConnection(raw), diagnostic: sanitizeDiagnostic(raw)}
 	}
 	sess.client = client
 	return sess, nil
+}
+
+type connectionError struct {
+	summary    string
+	diagnostic string
+}
+
+func (e *connectionError) Error() string { return e.summary }
+
+func sanitizeDiagnostic(stderr string) string {
+	var cleaned strings.Builder
+	for _, r := range strings.TrimSpace(stderr) {
+		if r == '\n' || r == '\t' || (r >= 0x20 && r != 0x7f) {
+			cleaned.WriteRune(r)
+		}
+	}
+	s := strings.TrimSpace(cleaned.String())
+	const maxBytes = 1500
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }
 
 func classifyConnection(stderr string) string {
@@ -225,14 +258,24 @@ func classifyConnection(stderr string) string {
 		return "服务器主机密钥已变化，连接已阻止。请通过可信渠道核对后处理 known_hosts。"
 	case strings.Contains(stderr, "Host key verification failed"):
 		return "主机身份未通过确认，连接已取消。"
+	case strings.Contains(stderr, "UNPROTECTED PRIVATE KEY"), strings.Contains(stderr, "Permissions") && strings.Contains(stderr, "are too open"):
+		return "私钥文件权限过宽（需设为 600），OpenSSH 已拒绝使用。"
+	case strings.Contains(stderr, "Too many authentication failures"):
+		return "尝试的 SSH 密钥过多，服务器拒绝连接。请在服务器设置中指定身份文件。"
+	case strings.Contains(stderr, "no matching host key type"), strings.Contains(stderr, "no matching key exchange"), strings.Contains(stderr, "no matching cipher"):
+		return "SSH 加密算法协商失败（服务器版本可能较旧），请在 ~/.ssh/config 中配置兼容算法。"
 	case strings.Contains(stderr, "Permission denied"):
 		return "认证失败或已取消。请检查用户名、密码、所选身份或 SSH agent。"
 	case strings.Contains(stderr, "subsystem request failed"):
 		return "SSH 已连接，但服务器没有提供可用的 SFTP 子系统。"
 	case strings.Contains(stderr, "Could not resolve hostname"):
 		return "无法解析服务器地址。请检查域名或 SSH 配置别名。"
+	case strings.Contains(stderr, "No route to host"), strings.Contains(stderr, "Network is unreachable"):
+		return "无法到达服务器网络。请检查网络、VPN 或防火墙。"
 	case strings.Contains(stderr, "Connection refused"):
 		return "服务器拒绝连接。请检查 SSH 端口和服务状态。"
+	case strings.Contains(stderr, "Connection reset"), strings.Contains(stderr, "kex_exchange_identification"):
+		return "连接被服务器重置，请检查 SSH 服务状态或防火墙限制。"
 	case strings.Contains(stderr, "timed out"):
 		return "连接超时。请检查网络、VPN 和服务器地址。"
 	default:
@@ -392,6 +435,10 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 				if err != nil {
 					result.Code = "connection"
 					result.Error = err.Error()
+					var ce *connectionError
+					if errors.As(err, &ce) {
+						result.Diagnostic = ce.diagnostic
+					}
 					break
 				}
 				current.readOnly = r.Site.ReadOnly
@@ -443,7 +490,7 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 						return
 					case <-opCtx.Done():
 					}
-					timer := time.NewTimer(3 * time.Second)
+					timer := time.NewTimer(15 * time.Second)
 					defer timer.Stop()
 					select {
 					case <-finished:

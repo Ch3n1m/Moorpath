@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pkg/sftp"
@@ -21,7 +22,7 @@ func writableClient(t *testing.T) *sftp.Client {
 		t.Fatal(e)
 	}
 	go server.Serve()
-	client, e := sftp.NewClientPipe(b, b, sftp.UseConcurrentWrites(false))
+	client, e := sftp.NewClientPipe(b, b, sftp.UseConcurrentWrites(true), sftp.UseConcurrentReads(true), sftp.MaxConcurrentRequestsPerFile(32))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -283,24 +284,57 @@ func TestCommitNoClobberEvenIfTargetAppearsLate(t *testing.T) {
 		assertContent(t, filepath.Join(dir, "target"), []byte("old"))
 	}
 }
-func TestSourceChangesAreNotCommitted(t *testing.T) {
+func TestActiveFileChangeCommitsWithWarning(t *testing.T) {
 	c := writableClient(t)
 	dir := t.TempDir()
-	src := filepath.Join(dir, "source")
-	dst := filepath.Join(dir, "target")
+	src := filepath.Join(dir, "source.log")
+	dst := filepath.Join(dir, "target.log")
 	writeTest(t, src, bytes.Repeat([]byte("x"), 2*1024*1024))
 	writeTest(t, dst, []byte("old"))
 	changed := false
+	warned := false
 	r := runOperation(context.Background(), c, request{ID: "change", Method: "upload", Path: src, Destination: dst, Policy: "replace"}, func(event response) {
 		if event.Event == "progress" && !changed {
 			changed = true
 			writeTest(t, src, []byte("changed"))
 		}
+		if event.Event == "item" && event.Status == "warning" {
+			warned = true
+		}
 	})
-	if r.Status != "failed" {
+	if r.Status != "completed" {
 		t.Fatal(r)
 	}
-	assertContent(t, dst, []byte("old"))
+	if !warned {
+		t.Fatal("expected warning when source changed mid-transfer")
+	}
+}
+
+func TestMkdirAndCreateDoNotForceRestrictiveMode(t *testing.T) {
+	c := writableClient(t)
+	dir := t.TempDir()
+	oldMask := syscall.Umask(0o022)
+	defer syscall.Umask(oldMask)
+
+	mkdirPath := filepath.Join(dir, "webroot")
+	createPath := filepath.Join(dir, "index.html")
+	perform(t, c, request{Method: "mkdir", Path: mkdirPath})
+	perform(t, c, request{Method: "create", Path: createPath})
+
+	dirInfo, err := os.Stat(mkdirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm()&0o055 == 0 {
+		t.Fatalf("mkdir forced restrictive permissions: %o", dirInfo.Mode().Perm())
+	}
+	fileInfo, err := os.Stat(createPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileInfo.Mode().Perm()&0o044 == 0 {
+		t.Fatalf("create forced restrictive permissions: %o", fileInfo.Mode().Perm())
+	}
 }
 func TestRecursiveDeleteCancellationKeepsRemainingTree(t *testing.T) {
 	c := writableClient(t)

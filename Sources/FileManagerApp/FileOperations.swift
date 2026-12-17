@@ -22,7 +22,7 @@ import FileManagerCore
         let panel=NSOpenPanel();panel.canChooseFiles=false;panel.canChooseDirectories=true;panel.canCreateDirectories=true
         panel.prompt="下载到此处";panel.message="同名处理：\(policyLabel)；链接和特殊文件将跳过。"
         guard panel.runModal() == .OK, let folder=panel.url else {return}
-        for entry in entries where selection.contains(entry.id) {
+        for entry in visibleEntries where selection.contains(entry.id) {
             enqueue("download",path:entry.path,destination:folder.appendingPathComponent(entry.name).path,title:"下载 · \(entry.name)",start:false)
         }
         startNextJob()
@@ -37,18 +37,20 @@ import FileManagerCore
     }
     func relocateSelection(copy: Bool) {
         guard canOperate, !selection.isEmpty, let directory=askText(copy ? "复制到目录" : "移动到目录",message:"填写服务器上已存在的绝对目录路径。复制通过本机传输；移动不会覆盖已有目标。",initial:currentPath), directory.hasPrefix("/"), !directory.contains("\0") else {return}
-        for entry in entries where selection.contains(entry.id) {
+        for entry in visibleEntries where selection.contains(entry.id) {
             enqueue(copy ? "copy" : "move",path:entry.path,destination:join(directory,entry.name),title:"\(copy ? "复制" : "移动") · \(entry.name)",start:false)
         }
         startNextJob()
     }
     func deleteSelection() {
         guard canOperate, !selection.isEmpty else {return}
-        let alert=NSAlert();alert.alertStyle = .warning;alert.messageText="永久删除 \(selection.count) 个项目？"
-        alert.informativeText="文件夹将递归删除；符号链接只删除链接。此操作没有废纸篓，也不能撤销。\n" + entries.filter {selection.contains($0.id)}.prefix(5).map(\.name).joined(separator:"\n")
+        let targets = visibleEntries.filter { selection.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        let alert=NSAlert();alert.alertStyle = .warning;alert.messageText="永久删除 \(targets.count) 个项目？"
+        alert.informativeText="文件夹将递归删除；符号链接只删除链接。此操作没有废纸篓，也不能撤销。\n" + targets.prefix(5).map(\.name).joined(separator:"\n")
         alert.addButton(withTitle:"取消");alert.addButton(withTitle:"永久删除")
         guard alert.runModal() == .alertSecondButtonReturn else {return}
-        for entry in entries where selection.contains(entry.id) { enqueue("delete",path:entry.path,title:"删除 · \(entry.name)",start:false) }
+        for entry in targets { enqueue("delete",path:entry.path,title:"删除 · \(entry.name)",start:false) }
         startNextJob()
     }
     func attributes() {

@@ -7,7 +7,7 @@ import FileManagerCore
     @Published var conflictPolicy = "keepBoth"
     var activeJob: FileJob? { jobs.first { $0.state == "running" || $0.state == "cancelling" } }
     @Published private(set) var sessionReadOnly = false
-    var canInspect: Bool { connected && !busy && !demo && !recoveryUnavailable }
+    var canInspect: Bool { connected && !busy && !demo }
     var canOperate: Bool { canInspect && !sessionReadOnly }
     var canUpload: Bool { canQueueTransfer && !sessionReadOnly }
     var workspace: ServerWorkspace { selectedSite?.workspace ?? ServerWorkspace() }
@@ -19,11 +19,22 @@ import FileManagerCore
     @Published var currentPath = ""
     @Published var diskUsage: DiskUsage?
     @Published var diskStatus = "unavailable"
-    @Published var filter = "" { didSet { cachedVisibleEntries = nil } }
-    @Published var showHidden = false { didSet { cachedVisibleEntries = nil } }
+    @Published var filter = "" {
+        didSet {
+            cachedVisibleEntries = nil
+            pruneSelection()
+        }
+    }
+    @Published var showHidden = false {
+        didSet {
+            cachedVisibleEntries = nil
+            pruneSelection()
+        }
+    }
     @Published var busy = false
     @Published var connected = false
     @Published var error: String?
+    @Published var errorDiagnostic: String?
     @Published var notice: String?
     @Published var editingSite: Site?
     @Published var showConnectionSheet = false
@@ -31,6 +42,7 @@ import FileManagerCore
     @Published var showTransfers = true
     @Published var storeUnavailable = false
     @Published var sortOrder = [KeyPathComparator(\RemoteEntry.name)] { didSet { cachedVisibleEntries = nil } }
+    @Published private(set) var stagingKinds: [String: StagingKind] = [:]
     private var cachedVisibleEntries: [RemoteEntry]?
     let demo: Bool
     private let store: SiteStore
@@ -41,10 +53,11 @@ import FileManagerCore
     private var operation = UUID()
     private var backHistory: [String] = []
     private var forwardHistory: [String] = []
+    private var disconnectedBySleep = false
     var canGoBack: Bool { !backHistory.isEmpty && !busy }
     var canGoForward: Bool { !forwardHistory.isEmpty && !busy }
     var selectedSite: Site? { sites.first { $0.id == selectedSiteID } }
-    var selectedEntry: RemoteEntry? { entries.first { selection.contains($0.id) } }
+    var selectedEntry: RemoteEntry? { visibleEntries.first { selection.contains($0.id) } }
     var visibleEntries: [RemoteEntry] {
         if let cachedVisibleEntries { return cachedVisibleEntries }
         let sorted = entries.filter { (showHidden || !$0.name.hasPrefix(".")) && (filter.isEmpty || $0.name.localizedStandardContains(filter)) }
@@ -60,10 +73,11 @@ import FileManagerCore
         catch { self.error = "读取站点配置失败：\(error.localizedDescription)"; storeUnavailable = true }
         do {
             jobs = try jobStore.load()
+            refreshStagingStates()
             if jobs.contains(where: { $0.state == "uncertain" }) { notice = "已恢复上次中断的任务；请连接对应站点，核对目标或清理临时文件。" }
         } catch { recoveryUnavailable = true; self.error = "任务记录无法读取，已保留原文件并暂停写操作：" + error.localizedDescription }
         bridge.onEvent = { [weak self] response in self?.receiveEvent(response) }
-        bridge.onUnexpectedExit = { [weak self] in
+        bridge.onUnexpectedExit = { [weak self] stderrTail in
             guard let self, self.connected else { return }
             for i in self.jobs.indices where ["queued", "running", "cancelling"].contains(self.jobs[i].state) {
                 self.jobs[i].state = self.jobs[i].state == "queued" ? "cancelled" : "uncertain"
@@ -73,35 +87,79 @@ import FileManagerCore
             self.diskUsage = nil; self.diskStatus = "unavailable"
             self.connected = false; self.busy = false; self.entries = []; self.selection = []
             self.error = "服务器连接已中断，请重新连接。"
+            self.errorDiagnostic = stderrTail
             _ = self.persistJobs()
+            self.refreshStagingStates()
         }
+    }
+
+    private func pruneSelection() {
+        let visibleIDs = Set(visibleEntries.map(\.id))
+        if !selection.isSubset(of: visibleIDs) {
+            selection = selection.intersection(visibleIDs)
+        }
+    }
+
+    func revealSupportFolder() {
+        let folder = store.url.deletingLastPathComponent()
+        let target = FileManager.default.fileExists(atPath: folder.path) ? folder : folder.deletingLastPathComponent()
+        NSWorkspace.shared.activateFileViewerSelecting([target])
     }
 
     func save(_ site: Site, connectAfterSave: Bool) throws {
         guard !storeUnavailable else { throw SiteStore.StoreError.unsupportedVersion }
         let site = try site.validated()
         var newSites = sites
+        var existing: Site?
         if let index = newSites.firstIndex(where: {$0.id == site.id}) {
+            existing = newSites[index]
             var updated = site
             if !site.sameConnection(as: newSites[index]) { updated.workspace = nil }
             newSites[index] = updated
+        } else {
+            newSites.append(site)
         }
-        else { newSites.append(site) }
+
+        let isEditingSelected = site.id == selectedSiteID
+        let connectionChanged = existing.map { !site.sameConnection(as: $0) || site.readOnly != $0.readOnly } ?? true
+        let needsDisconnect = connectAfterSave || (isEditingSelected && (connected || busy) && connectionChanged)
+
+        if needsDisconnect && !confirmStopActiveJob() { return }
+
         if !demo { try store.save(newSites) }
-        disconnect(); sites = newSites; selectedSiteID = site.id
+        sites = newSites
+        if needsDisconnect {
+            disconnect()
+            selectedSiteID = site.id
+        } else if (existing == nil || selectedSiteID == nil) && !connected && !busy {
+            selectedSiteID = site.id
+        }
         showConnectionSheet = false
         if connectAfterSave { connect() }
     }
-    func removeSelectedSite() {
-        guard let selectedSiteID, !storeUnavailable else { return }
-        let updated = sites.filter { $0.id != selectedSiteID }
+    func removeSite(_ id: UUID) {
+        guard !storeUnavailable else { return }
+        let isSelected = (id == selectedSiteID)
+        if isSelected && (connected || busy) && !confirmStopActiveJob() { return }
+        let updated = sites.filter { $0.id != id }
         do {
             if !demo { try store.save(updated) }
-            disconnect(); sites = updated; self.selectedSiteID = sites.first?.id
+            if isSelected {
+                disconnect()
+                sites = updated
+                selectedSiteID = sites.first?.id
+            } else {
+                sites = updated
+            }
         } catch { self.error = error.localizedDescription }
+    }
+    func removeSelectedSite() {
+        guard let selectedSiteID else { return }
+        removeSite(selectedSiteID)
     }
     func chooseSite(_ id: UUID) {
         guard id != selectedSiteID else { return }
+        if (connected || busy) && !confirmStopActiveJob() { return }
         disconnect(); selectedSiteID = id; filter = ""
     }
     func newSite() { editingSite = nil; showConnectionSheet = true }
@@ -109,7 +167,8 @@ import FileManagerCore
     func connect() {
         guard let site = selectedSite, !busy else { return }
         if demo { notice = "演示模式不会连接服务器。退出后正常启动可使用真实连接。"; return }
-        disconnect(); busy = true; error = nil; notice = nil
+        disconnect(); busy = true; error = nil; errorDiagnostic = nil; notice = nil
+        disconnectedBySleep = false
         let token = operation
         Task {
             do {
@@ -120,7 +179,9 @@ import FileManagerCore
                 apply(result); connected = true; busy = false
             } catch {
                 guard token == operation else { return }
-                bridge.stop(); busy = false; connected = false; self.error = error.localizedDescription
+                bridge.stop(); busy = false; connected = false
+                self.error = error.localizedDescription
+                self.errorDiagnostic = (error as? BridgeError)?.diagnostic
             }
         }
     }
@@ -128,7 +189,7 @@ import FileManagerCore
         guard connected, !busy else { return }
         if demo { notice = "这是布局演示，目录导航仅在真实连接中可用。"; return }
         let token = operation, oldPath = currentPath
-        busy = true; error = nil; notice = nil
+        busy = true; error = nil; errorDiagnostic = nil; notice = nil
         Task {
             do {
                 let result = try await bridge.request(HelperRequest(method:"list", path:path))
@@ -163,7 +224,7 @@ import FileManagerCore
         }
     }
     func copyPaths() {
-        let paths = entries.filter { selection.contains($0.id) }.map(\.path)
+        let paths = visibleEntries.filter { selection.contains($0.id) }.map(\.path)
         let value = paths.isEmpty ? currentPath : paths.joined(separator: "\n")
         guard connected, !value.isEmpty else { return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
@@ -190,11 +251,12 @@ import FileManagerCore
         }
         for handle in reportHandles.values { try? handle.close() }; reportHandles.removeAll()
         _ = persistJobs()
+        refreshStagingStates()
         operation = UUID(); bridge.stop()
         busy = false; connected = false; entries = []; selection = []; currentPath = ""
         sessionReadOnly = false
         diskUsage = nil; diskStatus = "unavailable"
-        backHistory = []; forwardHistory = []; notice = nil; error = nil
+        backHistory = []; forwardHistory = []; notice = nil; error = nil; errorDiagnostic = nil
     }
     func enqueue(_ method: String, path: String, destination: String? = nil, title: String,
                  policy: String? = nil, permissions: UInt32? = nil, start: Bool = true) {
@@ -223,7 +285,12 @@ import FileManagerCore
             reportHandles[request.id] = handle; job.reportURL = url
         } catch { self.error = "无法建立逐项报告，任务未启动：" + error.localizedDescription; return }
         jobs.append(job); showTransfers = true
-        guard persistJobs() else { return }
+        guard persistJobs() else {
+            jobs.removeAll { $0.id == request.id }
+            try? reportHandles.removeValue(forKey: request.id)?.close()
+            if let url = job.reportURL { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            return
+        }
         if start { startNextJob() }
     }
     func receiveEvent(_ response: HelperResponse) {
@@ -271,6 +338,7 @@ import FileManagerCore
             guard token == operation else { return }
             try? reportHandles.removeValue(forKey:request.id)?.close()
             _ = persistJobs()
+            refreshStagingStates()
             busy = false; startNextJob()
         }
     }
@@ -321,6 +389,7 @@ import FileManagerCore
         }
         jobs.removeAll { job in finished.contains { $0.id == job.id } }
         _ = persistJobs()
+        refreshStagingStates()
     }
     @discardableResult private func persistJobs() -> Bool {
         if demo { return true }
@@ -328,35 +397,71 @@ import FileManagerCore
         do { try jobStore.save(jobs); return true }
         catch { recoveryUnavailable = true; self.error = "保存任务记录失败，已暂停新的写操作：" + error.localizedDescription; return false }
     }
+    func refreshStagingStates() {
+        guard !demo else { return }
+        var next: [String: StagingKind] = [:]
+        for job in jobs {
+            let kind = jobStore.stagingKind(for: job.id)
+            if kind != .none { next[job.id] = kind }
+        }
+        stagingKinds = next
+    }
+    func stagingKind(for id: String) -> StagingKind {
+        demo ? .none : (stagingKinds[id] ?? .none)
+    }
     func hasStaging(_ id: String) -> Bool {
-        guard !demo else { return false }
-        do { return !(try jobStore.stagingRecords(for:id)).isEmpty } catch { return true }
+        stagingKind(for: id) != .none
     }
     func cleanupStaging(_ id: String) {
-        guard canOperate, let job=jobs.first(where:{$0.id==id}), job.siteID==selectedSiteID else {return}
-        guard job.request.site?.sameConnection(as: selectedSite) == true else {error="站点配置已变更，不能清理旧站点的临时文件。";return}
+        let kind = stagingKind(for: id)
+        guard kind != .none, let job = jobs.first(where: { $0.id == id }) else { return }
+        if kind == .local {
+            let alert = NSAlert()
+            alert.messageText = "清理此任务的本地临时文件？"
+            alert.informativeText = "仅删除本机未完成的 .part 临时文件与记录，不影响已有目标文件。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "清理")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            do {
+                _ = try jobStore.cleanLocalStaging(for: id)
+                refreshStagingStates()
+                notice = "已清理本地临时文件。"
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        guard canOperate, job.siteID == selectedSiteID else { return }
+        guard job.request.site?.sameConnection(as: selectedSite) == true else { error = "站点配置已变更，不能清理旧站点的临时文件。"; return }
         do {
-            let records=try jobStore.stagingRecords(for:id)
-            guard !records.isEmpty else {notice="没有待清理临时文件。";return}
-            let alert=NSAlert(); alert.messageText="清理此任务的临时文件？"
-            alert.informativeText="仅检查并删除此任务记录的临时文件，不删除完整目标。记录不匹配或遇到链接时会拒绝清理。"
-            alert.addButton(withTitle:"取消");alert.addButton(withTitle:"检查并清理")
-            guard alert.runModal() == .alertSecondButtonReturn else {return}
-            for record in records { enqueue("cleanup",path:record.path,title:"临时文件清理 · " + job.title,start:false) }
+            let records = try jobStore.stagingRecords(for: id)
+            guard !records.isEmpty else { refreshStagingStates(); notice = "没有待清理临时文件。"; return }
+            let alert = NSAlert(); alert.messageText = "清理此任务的临时文件？"
+            alert.informativeText = "仅检查并删除此任务记录的临时文件，不删除完整目标。记录不匹配或遇到链接时会拒绝清理。"
+            alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "检查并清理")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            for record in records { enqueue("cleanup", path: record.path, title: "临时文件清理 · " + job.title, start: false) }
             startNextJob()
-        } catch {self.error=error.localizedDescription}
+        } catch { self.error = error.localizedDescription }
+    }
+    private func confirmStopActiveJob() -> Bool {
+        guard activeJob != nil else { return true }
+        let alert = NSAlert(); alert.messageText = "停止任务并断开连接？"
+        alert.informativeText = "已传输的文件会保留，未完成任务会保留在列表中供核对。"
+        alert.addButton(withTitle: "继续任务"); alert.addButton(withTitle: "断开")
+        return alert.runModal() == .alertSecondButtonReturn
     }
     func prepareForSleep() {
-        guard connected || busy else {return}
-        disconnect(); notice="系统进入睡眠，连接已安全停止。唤醒后请重新连接；写任务不会自动重放。"
+        guard connected || busy else { return }
+        disconnectedBySleep = true
+        disconnect()
+        notice = "系统进入睡眠，连接已安全停止。唤醒后请重新连接。"
+    }
+    func handleWake() {
+        guard !demo, disconnectedBySleep else { return }
+        disconnectedBySleep = false
+        notice = "系统已唤醒，请重新连接服务器。"
     }
     func confirmDisconnect() {
-        if activeJob != nil {
-            let alert=NSAlert();alert.messageText="停止任务并断开连接？"
-            alert.informativeText="已提交的文件不会回滚，未完成任务将保留供核对。"
-            alert.addButton(withTitle:"继续任务");alert.addButton(withTitle:"断开")
-            guard alert.runModal() == .alertSecondButtonReturn else {return}
-        }
+        guard confirmStopActiveJob() else { return }
         disconnect()
     }
     private func apply(_ response: HelperResponse) {

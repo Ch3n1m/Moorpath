@@ -153,6 +153,23 @@ func TestStderrIsBoundedAndClassified(t *testing.T) {
 	if !strings.Contains(classifyConnection("REMOTE HOST IDENTIFICATION HAS CHANGED"), "已阻止") {
 		t.Fatal("trust change not classified")
 	}
+	if !strings.Contains(classifyConnection("Permissions 0644 for '/key' are too open."), "600") {
+		t.Fatal("open private key permissions not classified")
+	}
+	if !strings.Contains(classifyConnection("Unable to negotiate with host: no matching host key type found."), "算法") {
+		t.Fatal("algorithm mismatch not classified")
+	}
+	if !strings.Contains(classifyConnection("Received disconnect from host: 2: Too many authentication failures"), "密钥过多") {
+		t.Fatal("too many auth failures not classified")
+	}
+	raw := "\x00\x07line1\n" + strings.Repeat("a", 2000)
+	sanitized := sanitizeDiagnostic(raw)
+	if strings.ContainsRune(sanitized, '\x00') || strings.ContainsRune(sanitized, '\x07') {
+		t.Fatal("control characters not stripped")
+	}
+	if len(sanitized) > 1500 {
+		t.Fatalf("diagnostic exceeded limit: %d", len(sanitized))
+	}
 }
 func TestSessionCloseReapsChild(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

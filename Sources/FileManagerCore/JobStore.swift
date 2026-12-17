@@ -1,4 +1,11 @@
 import Foundation
+import Darwin
+
+public enum StagingKind: Equatable, Sendable {
+    case none
+    case local
+    case remote
+}
 
 public struct FileJob: Codable, Identifiable {
     public var id: String { request.id }
@@ -66,5 +73,115 @@ public struct JobStore {
         guard FileManager.default.fileExists(atPath:folder.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private struct StageManifest: Decodable {
+        let version: Int
+        let id: String
+        let path: String
+        let destination: String
+        let localRoot: String?
+        let created: Bool
+    }
+
+    public func stagingKind(for id: String) -> StagingKind {
+        guard let records = try? stagingRecords(for: id), !records.isEmpty else { return .none }
+        for url in records {
+            guard let manifest = try? decodeStageManifest(at: url),
+                  let root = manifest.localRoot,
+                  !root.isEmpty else {
+                return .remote
+            }
+        }
+        return .local
+    }
+
+    @discardableResult
+    public func cleanLocalStaging(for id: String) throws -> Int {
+        let records = try stagingRecords(for: id)
+        var cleaned = 0
+        for url in records {
+            let manifest = try decodeStageManifest(at: url)
+            guard manifest.version == 1,
+                  isValidStageID(manifest.id),
+                  url.lastPathComponent == "\(manifest.id).json",
+                  manifest.created,
+                  let localRoot = manifest.localRoot,
+                  localRoot.hasPrefix("/"),
+                  !localRoot.contains("\0"),
+                  !manifest.path.isEmpty,
+                  !manifest.path.hasPrefix("/"),
+                  !manifest.path.contains("\0"),
+                  !manifest.destination.contains("\0") else {
+                throw StageCleanupError.invalidManifest
+            }
+            let pathComponents = manifest.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard !pathComponents.isEmpty,
+                  !pathComponents.contains(""),
+                  !pathComponents.contains("."),
+                  !pathComponents.contains(".."),
+                  pathComponents.last == ".filemanager-\(manifest.id).part" else {
+                throw StageCleanupError.invalidManifest
+            }
+            let pathParent = pathComponents.dropLast().joined(separator: "/")
+            let destComponents = manifest.destination.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            let destParent = destComponents.dropLast().joined(separator: "/")
+            guard !manifest.destination.hasPrefix("/"),
+                  !destComponents.contains(".."),
+                  pathParent == destParent else {
+                throw StageCleanupError.invalidManifest
+            }
+
+            // Walk ancestors from localRoot without following any symlinks.
+            var cursor = localRoot
+            for component in pathComponents.dropLast() {
+                cursor = (cursor as NSString).appendingPathComponent(component)
+                var st = stat()
+                if lstat(cursor, &st) != 0 {
+                    if errno == ENOENT { break }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                if (st.st_mode & S_IFMT) == S_IFLNK || (st.st_mode & S_IFMT) != S_IFDIR {
+                    throw StageCleanupError.unsafeTarget
+                }
+            }
+
+            let targetPath = pathComponents.reduce(localRoot) { ($0 as NSString).appendingPathComponent($1) }
+            var targetStat = stat()
+            if lstat(targetPath, &targetStat) == 0 {
+                guard (targetStat.st_mode & S_IFMT) == S_IFREG else {
+                    throw StageCleanupError.unsafeTarget
+                }
+                if unlink(targetPath) != 0 && errno != ENOENT {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            } else if errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+
+            try FileManager.default.removeItem(at: url)
+            cleaned += 1
+        }
+        return cleaned
+    }
+
+    private func decodeStageManifest(at url: URL) throws -> StageManifest {
+        let data = try Data(contentsOf: url)
+        guard data.count <= 64 * 1024 else { throw StageCleanupError.invalidManifest }
+        return try JSONDecoder().decode(StageManifest.self, from: data)
+    }
+
+    private func isValidStageID(_ id: String) -> Bool {
+        id.count == 32 && id.unicodeScalars.allSatisfy { ($0 >= "a" && $0 <= "f") || ($0 >= "0" && $0 <= "9") }
+    }
+
+    public enum StageCleanupError: LocalizedError {
+        case invalidManifest, unsafeTarget
+        public var errorDescription: String? {
+            switch self {
+            case .invalidManifest: return "本地临时文件记录无效，已保留供核对。"
+            case .unsafeTarget: return "本地临时文件路径异常或包含符号链接，拒绝清理。"
+            }
+        }
     }
 }
