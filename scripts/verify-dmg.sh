@@ -22,7 +22,8 @@ ditto "$MOUNT/Moorpath.app" "$CHECK/Moorpath.app"
 APP="$CHECK/Moorpath.app"
 codesign --verify --deep --strict "$APP"
 for binary in Contents/MacOS/FileManager Contents/Helpers/FileManagerAskpass Contents/Helpers/filemanager-helper; do
-    lipo "$APP/$binary" -verify_arch arm64 x86_64
+    lipo "$APP/$binary" -verify_arch arm64
+    lipo "$APP/$binary" -verify_arch x86_64
 done
 [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$APP/Contents/Info.plist")" = 14.0 ]
