@@ -160,6 +160,9 @@ func (o *operationRunner) item(p, status string, err error) {
 		o.result.Skipped++
 	default:
 		o.result.Failed++
+		if err != nil && o.result.Error == "" {
+			o.result.Error = err.Error()
+		}
 	}
 	r := response{ID: o.req.ID, OK: true, Event: "item", Path: p, Status: status}
 	if err != nil {
@@ -294,6 +297,19 @@ func (o *operationRunner) streamCopy(input, output fileHandle, from string, tota
 		}
 	}
 }
+func keepBothCandidate(p string, isDir bool, i int) string {
+	dir, base := path.Split(p)
+	if isDir {
+		return dir + fmt.Sprintf("%s (%d)", base, i)
+	}
+	ext := path.Ext(base)
+	if ext == "" || ext == base {
+		return dir + fmt.Sprintf("%s (%d)", base, i)
+	}
+	stem := strings.TrimSuffix(base, ext)
+	return dir + fmt.Sprintf("%s (%d)%s", stem, i, ext)
+}
+
 func chooseDestination(f filesystem, p, policy string) (string, bool, bool, error) {
 	info, e := f.stat(p)
 	if os.IsNotExist(e) {
@@ -307,21 +323,21 @@ func chooseDestination(f filesystem, p, policy string) (string, bool, bool, erro
 		return p, false, true, nil
 	case "keepBoth":
 		for i := 1; i <= 10000; i++ {
-			candidate := fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(p, path.Ext(p)), i, path.Ext(p))
+			candidate := keepBothCandidate(p, info.IsDir(), i)
 			if _, e = f.stat(candidate); os.IsNotExist(e) {
 				return candidate, false, false, nil
 			} else if e != nil {
 				return p, false, false, e
 			}
 		}
-		return p, false, false, errors.New("无法分配新文件名")
+		return p, false, false, errors.New("无法生成不重复的文件名")
 	case "replace":
 		if info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
-			return p, false, false, errors.New("拒绝覆盖符号链接或特殊文件")
+			return p, false, false, errors.New("无法覆盖符号链接或特殊文件")
 		}
 		return p, true, false, nil
 	default:
-		return p, false, false, errors.New("目标已存在，请选择冲突处理方式")
+		return p, false, false, errors.New("目标已存在，请先选择同名处理方式")
 	}
 }
 func (o *operationRunner) copyTree(src, dst filesystem, from, to string, depth int) error {
@@ -645,6 +661,9 @@ func runOperation(ctx context.Context, c *sftp.Client, r request, emit func(resp
 		}
 	}
 	if err != nil {
+		if o.result.Error == "" {
+			o.result.Error = err.Error()
+		}
 		o.item(r.Path, "failed", err)
 	}
 	o.result.Status = "completed"

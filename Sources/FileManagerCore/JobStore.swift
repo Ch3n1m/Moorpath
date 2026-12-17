@@ -51,9 +51,9 @@ public struct JobStore {
             job.reportURL=folder.appendingPathComponent("任务报告.txt")
             job.request.recovery=folder.appendingPathComponent("Staging").path
             if ["running","cancelling"].contains(job.state) {
-                job.state="uncertain"; job.detail="上次操作中断，请核对目标与临时文件；不会自动重放。"
+                job.state="uncertain"; job.detail="上次任务被中断，请检查目标目录或清理临时文件。"
             } else if job.state == "queued" {
-                job.state="cancelled"; job.detail="上次排队任务未执行，可核对后手动重试。"
+                job.state="cancelled"; job.detail="上次排队的任务未执行，可手动重试。"
             }
             return job
         }

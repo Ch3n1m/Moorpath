@@ -28,7 +28,7 @@ import AppKit
             }
             CommandMenu("连接") {
                 Button("连接",action:model.connect).disabled(model.selectedSite == nil || model.busy || model.connected)
-                Button("断开 / 取消",action:model.confirmDisconnect).disabled(!model.connected && !model.busy)
+                Button("断开 / 取消",action:model.confirmDisconnect).disabled(!model.connected && !model.isConnecting)
                 Divider()
                 Button("编辑服务器",action:model.editSite).disabled(model.selectedSite == nil)
             }
@@ -47,11 +47,10 @@ import AppKit
             }
             CommandMenu("浏览") {
                 Button("刷新",action:model.refresh).keyboardShortcut("r").disabled(!model.connected || model.busy)
-                Button("上级目录",action:model.goUp).keyboardShortcut(.upArrow).disabled(!model.connected || model.busy)
+                Button("上级目录",action:model.goUp).keyboardShortcut(.upArrow).disabled(!model.connected || model.busy || model.currentPath == "/")
                 Button("进入所选目录") { if let entry=model.selectedEntry {model.open(entry)} }
-                    .keyboardShortcut(.downArrow).disabled(model.selectedEntry?.isDirectory != true || model.busy)
-                Button("前往目录…") {model.showPathSheet=true}.keyboardShortcut("g",modifiers:[.command,.shift]).disabled(!model.connected || model.busy)
-                Button("快速前往…") {model.showPathSheet=true}.keyboardShortcut("k").disabled(!model.connected || model.busy)
+                    .keyboardShortcut(.downArrow).disabled(model.selectedEntry == nil || (!model.selectedEntry!.isDirectory && !model.selectedEntry!.isLink) || model.busy)
+                Button("前往目录…") {model.showPathSheet=true}.keyboardShortcut("k").disabled(!model.connected || model.busy)
                 Button("复制绝对路径", action:model.copyPaths).keyboardShortcut("c", modifiers:[.command,.option]).disabled(!model.connected)
                 Button("固定 / 取消固定当前目录") {model.togglePin(model.currentPath)}.disabled(!model.connected)
                 Toggle("显示隐藏文件",isOn:$model.showHidden).keyboardShortcut(".",modifiers:[.command,.shift])

@@ -38,9 +38,9 @@ public enum ServerSafety {
     }
     public static func context(for path: String) -> String? {
         func under(_ root: String) -> Bool { path == root || path.hasPrefix(root + "/") }
-        if under("/etc") { return "系统配置 · 修改前请保留备份" }
-        if under("/var/log") { return "服务器日志 · 可下载检查；删除可能影响运行中的服务" }
-        if under("/var/www") || under("/srv") { return "网站与服务文件 · 上传前核对同名处理方式" }
+        if under("/etc") { return "系统配置目录，修改前建议先备份" }
+        if under("/var/log") { return "服务器日志目录，删除可能影响运行中的服务" }
+        if under("/var/www") || under("/srv") { return "网站与服务目录，上传前注意同名处理方式" }
         return nil
     }
 }

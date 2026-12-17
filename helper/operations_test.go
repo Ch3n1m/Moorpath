@@ -359,3 +359,34 @@ func TestRecursiveDeleteCancellationKeepsRemainingTree(t *testing.T) {
 		t.Fatalf("remaining tree %v %v", items, e)
 	}
 }
+
+func TestKeepBothNamingForDotfilesAndDirectories(t *testing.T) {
+	c := writableClient(t)
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	fs := filesystem{root: root}
+	_ = c
+
+	writeTest(t, filepath.Join(dir, ".env"), []byte("1"))
+	writeTest(t, filepath.Join(dir, "index.html"), []byte("1"))
+	if err := os.Mkdir(filepath.Join(dir, "v1.0"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	envDst, _, _, err := chooseDestination(fs, ".env", "keepBoth")
+	if err != nil || envDst != ".env (1)" {
+		t.Fatalf("dotfile keepBoth got %q err=%v", envDst, err)
+	}
+	htmlDst, _, _, err := chooseDestination(fs, "index.html", "keepBoth")
+	if err != nil || htmlDst != "index (1).html" {
+		t.Fatalf("file keepBoth got %q err=%v", htmlDst, err)
+	}
+	dirDst, _, _, err := chooseDestination(fs, "v1.0", "keepBoth")
+	if err != nil || dirDst != "v1.0 (1)" {
+		t.Fatalf("dir keepBoth got %q err=%v", dirDst, err)
+	}
+}

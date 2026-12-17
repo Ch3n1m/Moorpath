@@ -25,23 +25,23 @@ struct ConnectionSheet: View {
                 TextField("用户名",text:$site.user,prompt:Text("留空继承 SSH 配置或本机用户名"))
                 TextField("端口",text:$portText,prompt:Text("自动（SSH 配置 / 22）"))
                 Toggle("只读连接（浏览和下载）", isOn: Binding(get: { site.readOnly == true }, set: { site.readOnly = $0 }))
-                Text("适合检查生产服务器。修改此设置需重新连接；不改变服务器权限。")
+                Text("适合只查看不修改的生产服务器，修改后需重新连接。")
                     .font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("身份与起始目录",isExpanded:$showAdvanced) {
                     VStack(alignment:.leading,spacing:10) {
                         HStack {
-                            TextField("身份文件",text:$site.identity,prompt:Text("自动使用 SSH 配置 / agent"))
+                            TextField("密钥文件",text:$site.identity,prompt:Text("自动使用 SSH 配置 / agent"))
                             Button("选择…",action:chooseIdentity)
                         }
                         HStack {
-                            Button("发现候选身份",action:discover)
+                            Button("扫描 ~/.ssh 密钥",action:discover)
                             if !candidates.isEmpty {
-                                Menu("\(candidates.count) 个候选文件") {
+                                Menu("\(candidates.count) 个候选密钥") {
                                     ForEach(candidates,id:\.path) { url in Button(url.lastPathComponent) {site.identity=url.path} }
                                 }
                             }
                         }
-                        Text("仅发现路径，不读取私钥内容。由系统 OpenSSH 使用所选身份。")
+                        Text("仅记录密钥路径，由系统 OpenSSH 读取并验证。")
                             .font(.caption).foregroundStyle(.secondary)
                         TextField("起始目录",text:$site.initialPath,prompt:Text(".（服务器默认目录）"))
                     }.padding(.top,8)
@@ -57,7 +57,10 @@ struct ConnectionSheet: View {
                 Button("保存并连接") { save(connect:true) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }.padding(28).frame(width:540).background(Palette.canvas).tint(Palette.accent)
-            .onAppear { portText=site.port.map(String.init) ?? ""; showAdvanced = !site.identity.isEmpty }
+            .onAppear {
+                portText = site.port.map(String.init) ?? ""
+                showAdvanced = !site.identity.isEmpty || (!site.initialPath.isEmpty && site.initialPath != ".")
+            }
     }
     private func save(connect:Bool) {
         do {
@@ -69,7 +72,7 @@ struct ConnectionSheet: View {
     }
     private func chooseIdentity() {
         let panel=NSOpenPanel(); panel.canChooseDirectories=false; panel.allowsMultipleSelection=false
-        panel.message="选择身份文件。应用只记录路径，不读取文件内容。"
+        panel.message="选择 SSH 私钥文件（仅记录路径）"
         panel.showsHiddenFiles=true
         panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
         if panel.runModal() == .OK, let url=panel.url { site.identity=url.path }
@@ -77,7 +80,7 @@ struct ConnectionSheet: View {
     private func discover() {
         do {
             candidates=try IdentityDiscovery.candidates(in:FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh"))
-            error=candidates.isEmpty ? "未发现常见名称的候选身份。你仍可手动选择文件。" : nil
-        } catch { self.error="无法枚举 ~/.ssh，请手动选择身份文件。" }
+            error=candidates.isEmpty ? "在 ~/.ssh 中未找到常见密钥文件，可手动选择。" : nil
+        } catch { self.error="无法读取 ~/.ssh 目录，请手动选择密钥文件。" }
     }
 }

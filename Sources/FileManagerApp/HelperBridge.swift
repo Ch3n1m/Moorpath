@@ -3,18 +3,22 @@ import Darwin
 import FileManagerCore
 
 enum BridgeError: LocalizedError {
-    case unavailable, stopped, invalidResponse, timeout, remote(String, diagnostic: String? = nil)
+    case unavailable, stopped, invalidResponse, timeout, remote(String, code: String? = nil, diagnostic: String? = nil)
     var errorDescription: String? {
         switch self {
         case .unavailable: return "找不到文件服务辅助程序。请通过 scripts/build.sh 构建并运行 .app。"
         case .stopped: return "连接已断开或操作已取消。"
         case .invalidResponse: return "文件服务返回了无法识别的响应。"
         case .timeout: return "操作等待超时，连接已停止。"
-        case .remote(let message, _): return message
+        case .remote(let message, _, _): return message
         }
     }
+    var code: String? {
+        if case .remote(_, let code, _) = self { return code }
+        return nil
+    }
     var diagnostic: String? {
-        if case .remote(_, let diagnostic) = self { return diagnostic }
+        if case .remote(_, _, let diagnostic) = self { return diagnostic }
         return nil
     }
 }
@@ -252,7 +256,7 @@ enum BridgeError: LocalizedError {
         if response.ok {
             continuation.resume(returning: response)
         } else {
-            continuation.resume(throwing: BridgeError.remote(response.error ?? "操作失败", diagnostic: response.diagnostic))
+            continuation.resume(throwing: BridgeError.remote(response.error ?? "操作失败", code: response.code, diagnostic: response.diagnostic))
         }
     }
 

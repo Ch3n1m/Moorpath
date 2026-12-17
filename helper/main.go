@@ -51,6 +51,7 @@ type entry struct {
 	Modified int64  `json:"modified"`
 	Mode     string `json:"mode"`
 	Kind     string `json:"kind"`
+	Target   string `json:"target,omitempty"`
 }
 type response struct {
 	Disk       *diskUsage `json:"disk,omitempty"`
@@ -283,9 +284,16 @@ func classifyConnection(stderr string) string {
 	}
 }
 
+var errNotDirectory = errors.New("目标不是目录")
+
 func listDirectory(ctx context.Context, client *sftp.Client, directory string) (string, []entry, bool, error) {
-	if directory == "" {
+	if directory == "" || directory == "~" {
 		directory = "."
+	} else if strings.HasPrefix(directory, "~/") {
+		directory = strings.TrimPrefix(directory, "~/")
+		if directory == "" {
+			directory = "."
+		}
 	}
 	if !utf8.ValidString(directory) || strings.ContainsRune(directory, '\x00') {
 		return "", nil, false, errors.New("无效路径")
@@ -299,6 +307,9 @@ func listDirectory(ctx context.Context, client *sftp.Client, directory string) (
 	}
 	files, err := client.ReadDirContext(ctx, resolved)
 	if err != nil {
+		if info, statErr := client.Stat(resolved); statErr == nil && !info.IsDir() {
+			return "", nil, false, errNotDirectory
+		}
 		return "", nil, false, err
 	}
 	// Bound JSON frame size; the library currently gathers the listing before returning.
@@ -308,6 +319,7 @@ func listDirectory(ctx context.Context, client *sftp.Client, directory string) (
 	}
 	entries := make([]entry, 0, len(files))
 	frameBytes := 0
+	resolvedLinks := 0
 	for _, f := range files {
 		name := f.Name()
 		if !utf8.ValidString(name) {
@@ -324,10 +336,18 @@ func listDirectory(ctx context.Context, client *sftp.Client, directory string) (
 		if f.IsDir() {
 			kind = "directory"
 		}
+		var target string
+		fullPath := path.Join(resolved, name)
 		if f.Mode()&os.ModeSymlink != 0 {
 			kind = "symlink"
+			if resolvedLinks < 200 {
+				resolvedLinks++
+				if linkTarget, linkErr := client.ReadLink(fullPath); linkErr == nil && utf8.ValidString(linkTarget) {
+					target = linkTarget
+				}
+			}
 		}
-		item := entry{name, path.Join(resolved, name), f.Size(), f.ModTime().Unix(), f.Mode().String(), kind}
+		item := entry{Name: name, Path: fullPath, Size: f.Size(), Modified: f.ModTime().Unix(), Mode: f.Mode().String(), Kind: kind, Target: target}
 		encoded, _ := json.Marshal(item)
 		frameBytes += len(encoded) + 1
 		if frameBytes > 4*1024*1024 {
@@ -403,10 +423,17 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 	}()
 	var current *session
 	var disconnected <-chan struct{}
+	var opWG sync.WaitGroup
+	opSem := make(chan struct{}, 1)
+	isTransferMethod := func(m string) bool {
+		return m == "upload" || m == "download" || m == "copy" || m == "cleanup"
+	}
 	defer func() {
+		cancel()
 		if current != nil {
 			current.close()
 		}
+		opWG.Wait()
 	}()
 	for {
 		select {
@@ -421,10 +448,16 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 				result.OK = true
 			case "connect":
 				disconnected = nil
+				cancelMu.Lock()
+				for _, stop := range cancels {
+					stop()
+				}
+				cancelMu.Unlock()
 				if current != nil {
 					current.close()
 					current = nil
 				}
+				opWG.Wait()
 				if r.Site == nil {
 					result.Code = "invalid_request"
 					result.Error = "缺少连接配置"
@@ -455,7 +488,7 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 					current = nil
 					disconnected = nil
 					result.Code = "directory"
-					result.Error = "已认证，但无法读取起始目录。"
+					result.Error = "已登录服务器，但无法打开起始目录。"
 				} else {
 					result.OK = true
 				}
@@ -468,8 +501,13 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 				var err error
 				result.Path, result.Entries, result.Truncated, err = listDirectory(ctx, current.client, r.Path)
 				if err != nil {
-					result.Code = "directory"
-					result.Error = "无法读取该目录：路径不存在、权限不足或连接已中断。"
+					if errors.Is(err, errNotDirectory) {
+						result.Code = "not_directory"
+						result.Error = "目标不是目录。"
+					} else {
+						result.Code = "directory"
+						result.Error = "无法读取该目录：路径不存在、权限不足或连接已中断。"
+					}
 				} else {
 					result.OK = true
 				}
@@ -480,26 +518,52 @@ func serveUsing(ctx context.Context, input io.Reader, output io.Writer, askpass 
 				}
 				if current.readOnly && r.Method != "download" {
 					result.Code = "read_only"
-					result.Error = "当前连接为只读，不能修改服务器文件。"
+					result.Error = "当前为只读连接，不能修改服务器文件。"
 					break
 				}
-				finished := make(chan struct{})
-				go func(opCtx context.Context, c *sftp.Client) {
-					select {
-					case <-finished:
-						return
-					case <-opCtx.Done():
-					}
-					timer := time.NewTimer(15 * time.Second)
-					defer timer.Stop()
-					select {
-					case <-finished:
-					case <-timer.C:
-						_ = c.Close()
-					}
-				}(r.ctx, current.client)
+				if isTransferMethod(r.Method) {
+					sess := current
+					opReq := r
+					opWG.Add(1)
+					go func() {
+						defer opWG.Done()
+						defer func() {
+							cancelMu.Lock()
+							if stop := cancels[opReq.ID]; stop != nil {
+								stop()
+								delete(cancels, opReq.ID)
+							}
+							cancelMu.Unlock()
+						}()
+						select {
+						case opSem <- struct{}{}:
+							defer func() { <-opSem }()
+						case <-opReq.ctx.Done():
+							send(response{ID: opReq.ID, OK: true, Status: "cancelled"})
+							return
+						}
+						finished := make(chan struct{})
+						go func(opCtx context.Context, c *sftp.Client) {
+							select {
+							case <-finished:
+								return
+							case <-opCtx.Done():
+							}
+							timer := time.NewTimer(15 * time.Second)
+							defer timer.Stop()
+							select {
+							case <-finished:
+							case <-timer.C:
+								_ = c.Close()
+							}
+						}(opReq.ctx, sess.client)
+						res := runOperation(opReq.ctx, sess.client, opReq, send)
+						close(finished)
+						send(res)
+					}()
+					continue
+				}
 				result = runOperation(r.ctx, current.client, r, send)
-				close(finished)
 
 			default:
 				result.Code = "unsupported"

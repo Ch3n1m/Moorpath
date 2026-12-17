@@ -64,10 +64,10 @@ public enum ValidationError: LocalizedError {
     case invalidAddress, invalidUser, invalidPort, invalidIdentity, invalidPath
     public var errorDescription: String? {
         switch self {
-        case .invalidAddress: return "请输入 IP、域名或 SSH 配置别名。端口请填写在独立字段中。"
+        case .invalidAddress: return "请输入 IP、域名或 SSH 别名（端口请填在下方端口栏）。"
         case .invalidUser: return "用户名包含不支持的字符。"
-        case .invalidPort: return "端口必须在 1–65535 之间，或留空以继承 SSH 配置。"
-        case .invalidIdentity: return "请选择有效的本地身份文件路径。"
+        case .invalidPort: return "端口需在 1–65535 之间，或留空以使用 SSH 默认设置。"
+        case .invalidIdentity: return "请选择有效的本地私钥文件路径。"
         case .invalidPath: return "远程路径包含无效字符。"
         }
     }
@@ -80,16 +80,45 @@ public struct RemoteEntry: Codable, Identifiable, Equatable, Sendable {
     public let modified: Int64
     public let mode: String
     public let kind: String
+    public let target: String?
     public var id: String { path }
     public var isDirectory: Bool { kind == "directory" }
     public var isLink: Bool { kind == "symlink" }
+    public var kindLabel: String {
+        switch kind {
+        case "directory": return "目录"
+        case "file": return "文件"
+        case "symlink": return "符号链接"
+        default: return "特殊文件"
+        }
+    }
+    public var octalMode: String? {
+        let chars = Array(mode)
+        guard chars.count >= 9 else { return nil }
+        let perms = Array(chars.suffix(9))
+        var digits = ""
+        for group in stride(from: 0, to: 9, by: 3) {
+            var value = 0
+            if perms[group] == "r" { value += 4 }
+            else if perms[group] != "-" { return nil }
+            if perms[group + 1] == "w" { value += 2 }
+            else if perms[group + 1] != "-" { return nil }
+            switch perms[group + 2] {
+            case "x", "s", "t": value += 1
+            case "-", "S", "T": break
+            default: return nil
+            }
+            digits.append(String(value))
+        }
+        return digits
+    }
     public var icon: String {
         if isDirectory { return "folder.fill" }
         if isLink { return "link" }
         return "doc"
     }
-    public init(name: String, path: String, size: Int64, modified: Int64, mode: String, kind: String) {
-        self.name = name; self.path = path; self.size = size; self.modified = modified; self.mode = mode; self.kind = kind
+    public init(name: String, path: String, size: Int64, modified: Int64, mode: String, kind: String, target: String? = nil) {
+        self.name = name; self.path = path; self.size = size; self.modified = modified; self.mode = mode; self.kind = kind; self.target = target
     }
 }
 
@@ -133,5 +162,19 @@ public enum RemotePath {
         let parts = path.split(separator: "/")
         guard parts.count > 1 else { return "/" }
         return "/" + parts.dropLast().joined(separator: "/")
+    }
+
+    public static func resolve(_ target: String, relativeTo directory: String) -> String {
+        let raw = target.hasPrefix("/") ? target : (directory == "/" ? "/\(target)" : "\(directory)/\(target)")
+        var stack: [Substring] = []
+        for component in raw.split(separator: "/", omittingEmptySubsequences: true) {
+            if component == "." { continue }
+            if component == ".." {
+                if !stack.isEmpty { stack.removeLast() }
+            } else {
+                stack.append(component)
+            }
+        }
+        return stack.isEmpty ? "/" : "/" + stack.joined(separator: "/")
     }
 }

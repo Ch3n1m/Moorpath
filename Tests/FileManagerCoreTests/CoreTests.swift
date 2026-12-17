@@ -55,6 +55,22 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(RemotePath.parent(of:"/var/www/网站/"),"/var/www")
         XCTAssertEqual(RemotePath.parent(of:"/"),"/")
         XCTAssertEqual(RemotePath.parent(of:"/home"),"/")
+        XCTAssertEqual(RemotePath.resolve("../logs/app.log", relativeTo: "/var/www"), "/var/logs/app.log")
+        XCTAssertEqual(RemotePath.resolve("/etc/nginx/nginx.conf", relativeTo: "/var/www"), "/etc/nginx/nginx.conf")
+        XCTAssertEqual(RemotePath.resolve("../../../../etc", relativeTo: "/var"), "/etc")
+        XCTAssertEqual(RemotePath.resolve(".", relativeTo: "/srv/app"), "/srv/app")
+    }
+    func testRemoteEntryMetadataAndTargetDecoding() throws {
+        let json = Data(#"{"name":"current","path":"/var/www/current","size":12,"modified":1700000000,"mode":"Lrwxr-xr-x","kind":"symlink","target":"../releases/v2"}"#.utf8)
+        let entry = try JSONDecoder().decode(RemoteEntry.self, from: json)
+        XCTAssertEqual(entry.target, "../releases/v2")
+        XCTAssertEqual(entry.kindLabel, "符号链接")
+        XCTAssertEqual(entry.octalMode, "755")
+
+        let file = RemoteEntry(name: ".env", path: "/app/.env", size: 64, modified: 1700000000, mode: "-rw-------", kind: "file")
+        XCTAssertEqual(file.kindLabel, "文件")
+        XCTAssertEqual(file.octalMode, "600")
+        XCTAssertNil(file.target)
     }
     func testHelperWireFormatDoesNotCoerceEmptyListingToError() throws {
         let data=Data("{\"id\":\"42\",\"ok\":true,\"path\":\"/\"}".utf8)

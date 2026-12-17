@@ -5,6 +5,10 @@ import FileManagerCore
 struct MainView: View {
     @EnvironmentObject var model: AppModel
     @State private var siteToRemove: Site?
+    @State private var isDropTargeted = false
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1"
+    }
     var body: some View {
         HStack(spacing:0) {
             sidebar.frame(width:218)
@@ -89,11 +93,12 @@ struct MainView: View {
                 }.padding(.horizontal,10)
             }
             Spacer(minLength:24)
-            VStack(alignment:.leading,spacing:8) {
-                Label("Moorpath · 泊径 1.1",systemImage:"leaf").font(.caption.weight(.medium))
-                Text("通过 SSH 安全访问\n为个人 VPS 日常维护而做")
-                    .font(.caption).lineSpacing(4).foregroundStyle(Palette.secondary)
-            }.padding(20)
+            HStack(spacing: 6) {
+                Image(systemName: "leaf").foregroundStyle(Palette.accent)
+                Text("Moorpath \(appVersion)")
+            }
+            .font(.caption).foregroundStyle(Palette.secondary)
+            .padding(.horizontal, 20).padding(.vertical, 12)
             Divider().padding(.horizontal,14)
             Button(action:model.newSite) {Label("添加服务器",systemImage:"plus").frame(maxWidth:.infinity,alignment:.leading)}
                 .buttonStyle(.plain).padding(20).disabled(model.storeUnavailable)
@@ -108,7 +113,7 @@ struct MainView: View {
                     if model.connected {
                         Label(model.demo ? "演示" : "已连接",systemImage:"circle.fill")
                             .font(.caption).foregroundStyle(Palette.accent)
-                    } else if model.busy {
+                    } else if model.isConnecting {
                         ProgressView().controlSize(.small)
                         Text("正在连接…").font(.caption).foregroundStyle(Palette.secondary)
                     }
@@ -120,14 +125,14 @@ struct MainView: View {
             if model.connected {
                 if model.sessionReadOnly {
                     Label("只读", systemImage: "lock").font(.caption).foregroundStyle(Palette.accent)
-                        .help("可浏览和下载。修改服务器设置并重新连接后才能写入；不会改变服务器账号权限。")
+                        .help("仅可浏览和下载；如需修改文件，请在服务器设置中取消只读并重连。")
                 }
                 diskCapacity
             }
             if model.selectedSite != nil {
-                Button { model.connected || model.busy ? model.confirmDisconnect() : model.connect() } label: {
-                    Label(model.connected ? "断开" : model.busy ? "取消" : "连接",
-                          systemImage:model.connected || model.busy ? "eject" : "bolt.horizontal")
+                Button { model.connected || model.isConnecting ? model.confirmDisconnect() : model.connect() } label: {
+                    Label(model.connected ? "断开" : model.isConnecting ? "取消" : "连接",
+                          systemImage:model.connected || model.isConnecting ? "eject" : "bolt.horizontal")
                 }.buttonStyle(.bordered)
                 Menu {
                     Button("编辑服务器…",action:model.editSite)
@@ -175,7 +180,7 @@ struct MainView: View {
                         .font(.system(size:12,design:.monospaced)).lineLimit(1).truncationMode(.head)
                     Spacer(minLength:0)
                 }.padding(.horizontal,8).frame(height:30)
-            }.buttonStyle(.plain).disabled(!model.connected || model.busy).help("前往目录 ⌘⇧G")
+            }.buttonStyle(.plain).disabled(!model.connected || model.busy).help("前往目录 ⌘K")
             iconButton("arrow.clockwise",help:"刷新 ⌘R",disabled:!model.connected || model.busy,action:model.refresh)
             Divider().frame(height:18).padding(.horizontal,4)
             Button(action:model.uploadPanel) {Label("上传",systemImage:"arrow.up.doc")}.disabled(!model.canUpload)
@@ -202,7 +207,7 @@ struct MainView: View {
                         Image(systemName: "info.circle").foregroundStyle(Palette.secondary)
                             .help(context).accessibilityLabel(context)
                     }
-                    if model.busy {ProgressView().controlSize(.small)}
+                    if model.isListing || model.isQuickOperating {ProgressView().controlSize(.small)}
                 }.font(.system(size:12)).padding(.horizontal,24).padding(.vertical,10)
                 Table(model.visibleEntries,selection:$model.selection,sortOrder:$model.sortOrder) {
                     TableColumn("名称",value:\.name) {entry in
@@ -210,9 +215,16 @@ struct MainView: View {
                             Image(systemName:entry.icon).font(.system(size:17)).frame(width:22)
                                 .foregroundStyle(entry.isDirectory ? Palette.folder : Palette.secondary)
                             Text(entry.name).lineLimit(1).truncationMode(.middle)
+                            if entry.isLink, let target = entry.target, !target.isEmpty {
+                                Text("→ \(target)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Palette.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                                    .help("指向 \(target)")
+                            }
                             if !entry.isDirectory && ServerSafety.sensitive(entry.path) {
                                 Image(systemName: "key.horizontal").font(.caption).foregroundStyle(Palette.secondary)
-                                    .help("可能含密钥或凭据 · 仅按名称提示，未读取内容")
+                                    .help("可能是密钥或凭据文件")
                                     .accessibilityLabel("可能包含敏感信息")
                             }
                         }.padding(.vertical,7)
@@ -222,21 +234,30 @@ struct MainView: View {
                             .foregroundStyle(Palette.secondary).monospacedDigit()
                     }.width(min:65,ideal:78,max:100)
                     TableColumn("修改时间",value:\.modified) {entry in
-                        Text(Date(timeIntervalSince1970:TimeInterval(entry.modified)),format:.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+                        Text(Date(timeIntervalSince1970:TimeInterval(entry.modified)),format:.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
                             .foregroundStyle(Palette.secondary).font(.system(size:12)).monospacedDigit()
-                    }.width(min:110,ideal:125,max:145)
+                    }.width(min:128,ideal:142,max:162)
                     TableColumn("权限") {entry in
                         Text(entry.mode).font(.system(size:11,design:.monospaced)).foregroundStyle(Palette.secondary)
                     }.width(min:94,ideal:102,max:116)
                 }
                 .dropDestination(for:URL.self) { urls,_ in
                     guard model.canUpload else {return false}; model.upload(urls);return true
+                } isTargeted: { targeted in
+                    isDropTargeted = targeted && model.canUpload
                 }
                 .tableStyle(.inset(alternatesRowBackgrounds:false))
                 .scrollContentBackground(.hidden)
                 .contextMenu(forSelectionType:String.self) { ids in
-                    if let entry=model.entries.first(where:{ids.contains($0.id)}) {
-                        if entry.isDirectory {Button("打开目录") {model.open(entry)}}
+                    if ids.isEmpty {
+                        Button("新建文件夹…") {model.createItem(directory:true)}.disabled(!model.canOperate)
+                        Button("新建空文件…") {model.createItem(directory:false)}.disabled(!model.canOperate)
+                        Button("上传…", action: model.uploadPanel).disabled(!model.canUpload)
+                        Divider()
+                        Button("刷新", action: model.refresh).disabled(!model.connected || model.busy)
+                    } else if let entry=model.visibleEntries.first(where:{ids.contains($0.id)}) {
+                        if ids.count == 1 && entry.isDirectory {Button("打开目录") {model.open(entry)}}
+                        if ids.count == 1 && entry.isLink {Button("打开链接目标") {model.open(entry)}}
                         Button("下载…") {model.selection=ids;model.downloadSelection()}.disabled(!model.canQueueTransfer)
                         Button("重命名…") {model.selection=ids;model.renameSelection()}.disabled(!model.canOperate || ids.count != 1)
                         Button("复制到…") {model.selection=ids;model.relocateSelection(copy:true)}.disabled(!model.canOperate)
@@ -250,10 +271,23 @@ struct MainView: View {
                         }
                     }
                 } primaryAction: { ids in
-                    if let entry=model.entries.first(where:{ids.contains($0.id)}) {model.open(entry)}
+                    if let entry=model.visibleEntries.first(where:{ids.contains($0.id)}) {model.open(entry)}
                 }
                 .overlay {
-                    if model.visibleEntries.isEmpty && !model.busy {
+                    if isDropTargeted {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                            .background(Palette.selection.opacity(0.35).clipShape(RoundedRectangle(cornerRadius: 10)))
+                            .overlay(alignment: .bottom) {
+                                Label("松开即可上传到当前目录", systemImage: "arrow.up.doc")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(.regularMaterial, in: Capsule())
+                                    .padding(.bottom, 16)
+                            }
+                            .padding(8)
+                            .allowsHitTesting(false)
+                    } else if model.visibleEntries.isEmpty && !model.busy {
                         VStack(spacing:10) {
                             Image(systemName:"folder").font(.system(size:32)).foregroundStyle(Palette.folder)
                             Text(model.filter.isEmpty ? "这个目录是空的" : "没有匹配的文件").foregroundStyle(.secondary)
@@ -266,11 +300,11 @@ struct MainView: View {
                         RoundedRectangle(cornerRadius:20).fill(Palette.selection).frame(width:76,height:76)
                         Image(systemName:"folder.badge.gearshape").font(.system(size:32,weight:.light)).foregroundStyle(Palette.accent)
                     }
-                    Text(model.busy ? "正在建立安全连接" : model.selectedSite == nil ? "你的服务器，像本地文件一样清楚" : "准备连接 \(model.selectedSite!.displayName)")
+                    Text(model.isConnecting ? "正在建立连接" : model.selectedSite == nil ? "在 Mac 上管理你的远程服务器文件" : "准备连接 \(model.selectedSite!.displayName)")
                         .font(.system(size:20,weight:.medium))
-                    Text(model.busy ? "如有需要，请在 SSH 身份验证窗口中完成确认。" : "使用现有 SSH 配置、私钥或密码访问远程目录。")
+                    Text(model.isConnecting ? "如有需要，请在弹出的 SSH 窗口中完成密码或密钥验证。" : "使用现有 SSH 配置、密钥或密码连接。")
                         .font(.system(size:13)).foregroundStyle(Palette.secondary)
-                    if !model.busy {
+                    if !model.isConnecting {
                         Button(model.selectedSite == nil ? "添加服务器" : "连接服务器") {
                             model.selectedSite == nil ? model.newSite() : model.connect()
                         }.buttonStyle(.borderedProminent).controlSize(.large).disabled(model.storeUnavailable)
@@ -294,7 +328,7 @@ struct MainView: View {
                         Text("保留两者").tag("keepBoth")
                         Text("跳过").tag("skip")
                         Text("替换文件、合并目录").tag("replace")
-                    }.frame(width:300).disabled(model.busy)
+                    }.frame(width:300)
                     Spacer()
                     Button("清除已结束",action:model.clearFinishedJobs)
                 }
@@ -407,7 +441,7 @@ private struct PathSheet: View {
             Text("前往目录").font(.title3.weight(.semibold))
             TextField("远程路径", text: $path).textFieldStyle(.roundedBorder).focused($focused)
                 .onSubmit { if !path.isEmpty { go(path) } }
-            Text("输入路径，或选择这台服务器的常用位置。仅访问所选目录。")
+            Text("输入远程路径（支持 ~），或直接选择下方常用位置。")
                 .font(.caption).foregroundStyle(Palette.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -420,8 +454,6 @@ private struct PathSheet: View {
                         Button("日志 /var/log") { go("/var/log") }
                         Button("网站 /var/www") { go("/var/www") }
                     }
-                    Text("常见路径可能不存在或无权限；失败会保留当前目录。")
-                        .font(.caption).foregroundStyle(Palette.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 260)
             HStack {

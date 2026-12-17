@@ -186,3 +186,108 @@ func TestSessionCloseReapsChild(t *testing.T) {
 		t.Fatal("child not reaped")
 	}
 }
+
+func TestListDirectorySymlinkTargetAndTilde(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../sub", filepath.Join(dir, "link-to-sub")); err != nil {
+		t.Fatal(err)
+	}
+	serverConn, clientConn := net.Pipe()
+	server, err := sftp.NewServer(serverConn, sftp.WithServerWorkingDirectory(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	go server.Serve()
+	client, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	resolved, entries, _, err := listDirectory(context.Background(), client, "~")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved == "" {
+		t.Fatal("expected resolved path for ~")
+	}
+	var linkTarget string
+	for _, e := range entries {
+		if e.Name == "link-to-sub" {
+			linkTarget = e.Target
+		}
+	}
+	if linkTarget != "../sub" {
+		t.Fatalf("expected symlink target ../sub, got %q", linkTarget)
+	}
+	if _, _, _, err := listDirectory(context.Background(), client, "~/sub"); err != nil {
+		t.Fatalf("expected ~/sub to resolve: %v", err)
+	}
+}
+
+func TestListConcurrentlyDuringActiveTransfer(t *testing.T) {
+	client := writableClient(t)
+	wait := make(chan error, 1)
+	wait <- nil
+	sess := &session{client: client, cmd: exec.Command("unused"), cancel: func() {}, wait: wait}
+	inputR, inputW := io.Pipe()
+	outputR, outputW := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer outputW.Close()
+		serveUsing(ctx, inputR, outputW, "", func(context.Context, site, string) (*session, error) { return sess, nil })
+	}()
+	defer func() { inputW.Close(); outputR.Close(); <-done }()
+
+	encoder, decoder := json.NewEncoder(inputW), json.NewDecoder(outputR)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "big.bin")
+	dst := filepath.Join(dir, "big-remote.bin")
+	writeTest(t, src, []byte(strings.Repeat("x", 4*1024*1024)))
+
+	if err := encoder.Encode(request{ID: "conn", Method: "connect", Site: &site{InitialPath: dir}}); err != nil {
+		t.Fatal(err)
+	}
+	var res response
+	if err := decoder.Decode(&res); err != nil || !res.OK {
+		t.Fatalf("connect failed: %+v %v", res, err)
+	}
+
+	if err := encoder.Encode(request{ID: "up", Method: "upload", Path: src, Destination: dst, Policy: "replace"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Encode(request{ID: "ls", Method: "list", Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+
+	sawListBeforeUploadDone := false
+	sawUploadDone := false
+	for !sawUploadDone {
+		res = response{}
+		if err := decoder.Decode(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.ID == "ls" && res.OK {
+			if !sawUploadDone {
+				sawListBeforeUploadDone = true
+			}
+		}
+		if res.ID == "up" && res.Event == "" {
+			if !res.OK || res.Status != "completed" {
+				t.Fatalf("upload failed: %+v", res)
+			}
+			sawUploadDone = true
+		}
+	}
+	if !sawListBeforeUploadDone {
+		t.Fatal("expected list response concurrently without waiting behind upload")
+	}
+}
